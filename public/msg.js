@@ -85,7 +85,7 @@ VIEWS.messages = async () => {
     if (MT.tab === 'inbox') MT.status = 'in'; else if (MT.status === 'in') MT.status = '';
     const qs = new URLSearchParams({ channel: MT.channel, status: MT.status, userId: MT.userId, from: MT.from || '', to: MT.to || '' }).toString();
     const rows = await api('/api/msg/log?' + qs);
-    const ag = (USERS || []).filter(x => x.role === 'agent');
+    const ag = (USERS || []).filter(x => isCaller(x));
     o.innerHTML = `<div class="filters"><label class="f">Channel<select onchange="MT.channel=this.value;rerender()">${opt({ whatsapp: 'WhatsApp', sms: 'SMS' }, MT.channel, 'All')}</select></label>${MT.tab === 'log' ? `<label class="f">Status<select onchange="MT.status=this.value;rerender()">${opt({ sent: 'Sent', delivered: 'Delivered', read: 'Read', replied: 'Replied', failed: 'Failed', opened: 'Click-to-chat', in: 'Customer replies' }, MT.status, 'All')}</select></label>` : ''}<label class="f">Agent<select onchange="MT.userId=this.value;rerender()">${opt(Object.fromEntries(ag.map(a => [a.id, a.name])), MT.userId, 'All')}</select></label><span class="sp"></span><a class="btn" href="/api/msg/log?${qs}&format=csv">⬇ Download CSV</a></div>
      <div class="card"><h3>${rows.length} ${MT.tab === 'inbox' ? 'replies' : 'messages'} <span class="sub">today · latest first · max 500 on screen, full range in CSV</span></h3>${table('mlog', [
       { k: 'created_at', n: 'Time', l: 1, f: v => dts(v) }, { k: 'channel', n: 'Channel', l: 1, f: (v, m) => chPill(v, m.provider) }, { k: 'direction', n: 'Dir', l: 1, f: v => v === 'in' ? '<b>← In</b>' : 'Out →' }, { k: 'agent', n: 'Agent', l: 1 }, { k: 'team', n: 'Team', l: 1 },
@@ -93,7 +93,7 @@ VIEWS.messages = async () => {
       { k: 'provider', n: 'Route', l: 1, f: (v, m) => esc(mRoute(m)) }, { k: 'status', n: 'Status', l: 1, f: (v, m) => mPill(v, m.error) },
       { k: 'delivered_at', n: 'Delivered', l: 1, f: v => v ? clk(v) : '' }, { k: 'read_at', n: 'Read', l: 1, f: v => v ? clk(v) : '' }, { k: 'lead_id', n: '', f: v => v && ME.role !== 'qa' ? `<button class="btn sm" onclick="msgCompose(${v})">Open</button>` : '' }], rows)}</div>`;
   } else if (MT.tab === 'templates') {
-    const rows = await api('/api/msg/templates' + (ME.role === 'admin' ? '?all=1' : ''));
+    const rows = await api('/api/msg/templates' + (can('settings.edit') ? '?all=1' : ''));
     o.innerHTML = `<div class="filters"><p class="lead" style="margin:0">Agents can send only these approved texts. WhatsApp templates must be approved in WATI first (same name); SMS templates must be registered on DLT. Placeholders: <code>{{name}} {{agent}} {{procedure}} {{city}} {{clinic}} {{date}} {{link}} {{callback}}</code></p><span class="sp"></span>${ME.role === 'admin' ? '<button class="btn pri" onclick="tplEdit()">＋ New template</button>' : ''}</div>
      <div class="card">${table('tpl', [{ k: 'channel', n: 'Channel', l: 1, f: v => chPill(v) }, { k: 'name', n: 'Name', l: 1 }, { k: 'body', n: 'Text', l: 1, f: v => `<span style="white-space:normal">${esc(v)}</span>` }, { k: 'wati_template', n: 'WATI name / DLT id', l: 1, f: (v, t) => esc(v || t.dlt_template_id || '') }, { k: 'category', n: 'Type', l: 1 }, { k: 'active', n: 'Active', l: 1, f: v => v ? '<span class="pill ok">active</span>' : '<span class="pill">off</span>' }, { k: 'id', n: '', f: v => ME.role === 'admin' ? `<button class="btn sm" onclick="tplEdit(${v})">Edit</button>` : '' }], rows)}</div>`;
     window._tpls = rows;

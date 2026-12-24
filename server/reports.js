@@ -4,8 +4,10 @@ const { db, getSetting } = require('./db');
 const LOST = [13, 14, 15, 16, 17, 20];
 const now = () => Date.now();
 
+// q.scope = the user ids the viewer may see (set by the server from the hierarchy, never by the client); absent = everyone
+const only = (q, col) => q.scope ? ` AND ${col} IN (${q.scope.map(Number).join(',') || 0})` : '';
 function users(filter = {}) {
-  let sql = "SELECT id,username,name,team,role,crm_user_id FROM users WHERE role='agent' AND active=1"; const p = [];
+  let sql = "SELECT id,username,name,team,role,crm_user_id FROM users WHERE role IN ('agent','manager') AND active=1" + only(filter, 'id'); const p = [];
   if (filter.team) { sql += ' AND team=?'; p.push(filter.team); }
   if (filter.userId) { sql += ' AND id=?'; p.push(+filter.userId); }
   if (filter.campaignId) { sql += ' AND id IN (SELECT user_id FROM campaign_agents WHERE campaign_id=?)'; p.push(+filter.campaignId); }
@@ -90,7 +92,7 @@ function campaigns(q) {
       SUM(result='machine') machine, SUM(result='no_answer') noans, SUM(result='busy') busy, SUM(result IN ('invalid','congestion')) invalid,
       AVG(CASE WHEN result='connected' THEN talk_sec END) att, AVG(CASE WHEN result='connected' THEN talk_sec+hold_sec+acw_sec END) aht, AVG(CASE WHEN direction='in' AND connect IS NOT NULL THEN queue_sec END) asa,
       SUM(direction='in' AND connect IS NOT NULL AND queue_sec<=30) sl,
-      SUM(status_id=6) appts, SUM(status_id=10) tokens FROM calls WHERE campaign_id=? AND start>=? AND start<?`).get(c.id, from, to);
+      SUM(status_id=6) appts, SUM(status_id=10) tokens FROM calls WHERE campaign_id=? AND start>=? AND start<?${q.scope ? ` AND (user_id IS NULL OR user_id IN (${q.scope.map(Number).join(',') || 0}))` : ''}`).get(c.id, from, to);   // calls that never reached an agent count for everyone (abandon rate)
     const l = db.prepare(`SELECT COUNT(*) total, SUM(status IN ('new','retry','callback')) open, SUM(status='new') fresh, SUM(status='callback') callbacks, SUM(status IN ('closed')) closed, SUM(status IN ('max_attempts','invalid','dnc')) exhausted FROM leads WHERE campaign_id=?`).get(c.id);
     const agents = db.prepare('SELECT COUNT(*) n FROM campaign_agents WHERE campaign_id=?').get(c.id).n;
     const answered = (r.outConn || 0) + (r.abandoned || 0);
@@ -101,16 +103,16 @@ function campaigns(q) {
   return { from, to, rows };
 }
 function dispositions(q) {
-  const { from, to } = range(q); const p = [from, to]; let w = ''; if (q.campaignId) { w = ' AND campaign_id=?'; p.push(+q.campaignId); }
+  const { from, to } = range(q); const p = [from, to]; let w = ''; if (q.campaignId) { w = ' AND campaign_id=?'; p.push(+q.campaignId); } w += only(q, 'user_id');
   const grades = db.prepare(`SELECT status_id, COUNT(*) n FROM calls WHERE result='connected' AND connect IS NOT NULL AND start>=? AND start<?${w} GROUP BY status_id ORDER BY n DESC`).all(...p);
   const crm = db.prepare(`SELECT COALESCE(crm_state,'pending') state, COUNT(*) n FROM calls WHERE start>=? AND start<?${w} AND (result='connected' OR crm_state IS NOT NULL) GROUP BY crm_state`).all(...p);
   return { from, to, grades, crm };
 }
 function qaSummary(q) {
   const { from, to } = range(q);
-  const rows = db.prepare(`SELECT u.id, u.name, u.team, COUNT(r.id) n, AVG(r.total) avg, MIN(r.total) min, SUM(r.fatal) fatal, SUM(r.agent_ack) acked FROM users u LEFT JOIN qa_reviews r ON r.agent_id=u.id AND r.created_at>=? AND r.created_at<? WHERE u.role='agent' GROUP BY u.id ORDER BY u.username`).all(from, to);
+  const rows = db.prepare(`SELECT u.id, u.name, u.team, COUNT(r.id) n, AVG(r.total) avg, MIN(r.total) min, SUM(r.fatal) fatal, SUM(r.agent_ack) acked FROM users u LEFT JOIN qa_reviews r ON r.agent_id=u.id AND r.created_at>=? AND r.created_at<? WHERE u.role IN ('agent','manager')${only(q, 'u.id')} GROUP BY u.id ORDER BY u.username`).all(from, to);
   const params = {}; let form = []; try { form = JSON.parse(getSetting('qa_form')); } catch (e) {}
-  for (const r of db.prepare('SELECT scores FROM qa_reviews WHERE created_at>=? AND created_at<?').all(from, to)) { const s = JSON.parse(r.scores || '{}'); for (const f of form) { params[f.k] = params[f.k] || { n: 0, sum: 0, name: f.n, w: f.w }; if (s[f.k] != null) { params[f.k].n++; params[f.k].sum += s[f.k] / f.w; } } }
+  for (const r of db.prepare('SELECT scores FROM qa_reviews WHERE created_at>=? AND created_at<?' + only(q, 'agent_id')).all(from, to)) { const s = JSON.parse(r.scores || '{}'); for (const f of form) { params[f.k] = params[f.k] || { n: 0, sum: 0, name: f.n, w: f.w }; if (s[f.k] != null) { params[f.k].n++; params[f.k].sum += s[f.k] / f.w; } } }
   return { from, to, rows, params: Object.values(params).map(p => ({ name: p.name, pct: p.n ? p.sum / p.n : null, n: p.n })) };
 }
 function range(q) {
@@ -125,4 +127,4 @@ function toCSV(cols, rows) {
 }
 const _cache = new Map();
 function cached(name, fn) { return q => { const ttl = (+getSetting('report_cache_sec') || 0) * 1000; if (!ttl) return fn(q); const k = name + JSON.stringify(q); const hit = _cache.get(k); if (hit && Date.now() - hit.t < ttl) return hit.v; const v = fn(q); _cache.set(k, { t: Date.now(), v }); if (_cache.size > 200) _cache.delete(_cache.keys().next().value); return v; }; }
-module.exports = { productivity: cached('p', productivity), hourly: cached('h', hourly), gaps: cached('g', gaps), campaigns: cached('c', campaigns), dispositions: cached('d', dispositions), qaSummary: cached('q', qaSummary), toCSV, range, agentMetrics };
+module.exports = { users, productivity: cached('p', productivity), hourly: cached('h', hourly), gaps: cached('g', gaps), campaigns: cached('c', campaigns), dispositions: cached('d', dispositions), qaSummary: cached('q', qaSummary), toCSV, range, agentMetrics };

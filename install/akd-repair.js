@@ -77,9 +77,9 @@ Last backup : ${last}`);
   }
   case 'reset-password': {
     const u = user(a1); if (!a2 || a2.length < 8) stop('new password must have 8+ characters');
-    db.prepare('UPDATE users SET pass_hash=?, must_change=1, active=1 WHERE id=?').run(hashPassword(a2), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
+    db.prepare('UPDATE users SET pass_hash=?, must_change=1, active=1, auth_source=? WHERE id=?').run(hashPassword(a2), 'local', u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
     audit(null, 'repair-password-reset', u.username); console.log(`Password reset for ${u.username} (${u.name}). They set their own at next sign-in.`);
-    console.log('If they were locked out after 5 wrong tries, a restart clears the lock.'); break;
+    db.prepare('DELETE FROM login_attempts').run(); console.log('Any lock after 5 wrong tries was cleared. The account now signs in with this local password, not the CRM one.'); break;
   }
   case 'list-users': for (const u of db.prepare('SELECT username,name,role,team,extension,is_tl,active FROM users ORDER BY role, username').all()) console.log([u.username.padEnd(16), u.role.padEnd(11), (u.team || '').padEnd(16), (u.extension || '').padEnd(6), u.is_tl ? 'TL' : '  ', u.active ? 'active' : 'OFF', u.name].join(' ')); break;
   case 'enable-user': { const u = user(a1); db.prepare('UPDATE users SET active=1 WHERE id=?').run(u.id); audit(null, 'repair-enable-user', u.username); console.log('Enabled ' + u.username); restartNote(); break; }

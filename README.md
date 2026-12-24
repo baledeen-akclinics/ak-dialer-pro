@@ -25,14 +25,20 @@ GSM Gateways page: live status of every SIM port, per-SIM daily/hourly limits, a
 Then open `http://<server-ip>:8080` from any PC on the network (use Chrome or Edge).
 
 ## First sign-in
-On first start the dialer creates the admin, supervisor, QA, agent and Team Leader accounts. No password is written in the code.
+On first start the dialer creates the admin, supervisor, QA, agent and manager (Team Leader) accounts. No password is written in the code.
 All of these accounts get one initial password: `AKD_INITIAL_PASSWORD` from `.env`, or else a random password the server writes to `<data folder>/initial-password.txt`.
 Every account must set its own password at first sign-in, and the server refuses all other requests until it does. Delete `initial-password.txt` once the admin has signed in.
 An install upgraded from 1.8.6 or older that still has accounts on the old default passwords flags them the same way.
 
+## Sign-in and hierarchy
+- **People sign in with their CRM email and password.** Set `AKD_CRM_API_BASE` (https) and `AKD_SECRET_KEY` in `.env`, then give each user their CRM email on the Users page. The first sign-in links the CRM user ID.
+- **Local accounts** sign in with a password kept in the dialer. Keep at least one local admin: it works when the CRM is down.
+- **Agent → Manager (Team Leader) → Supervisor → Admin**, plus QA. "Reports to" on the Users page decides who sees whom: everyone sees themselves and the people below them, admin sees everyone, and QA sees all agents and managers but changes nothing except reviews.
+- **Upgrading from 1.8.6:** the database is first copied to `<data folder>/backups/before-module1-….db`. Team Leaders become managers and agents report to the manager of their team. If there is more than one supervisor, set each manager's "Reports to" on the Users page; until then that supervisor does not see the team. Everyone keeps their old password until you switch them to CRM sign-in.
+
 ## Configuration (`.env`)
 Copy `.env.example` to `.env` and fill it in. A value set there (or in the real environment) overrides the same setting on the Settings page:
-the data folder, the port, the telephony driver, the Asterisk ARI connection and the CRM API address. Secrets belong only in `.env`, never in Git.
+the data folder, the port, the telephony driver, the Asterisk ARI connection and the CRM API address. `AKD_SECRET_KEY` encrypts the CRM tokens. Secrets belong only in `.env`, never in Git.
 
 ## Development
 ```

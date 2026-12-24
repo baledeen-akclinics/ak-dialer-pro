@@ -1,0 +1,171 @@
+// AK Dialer Pro — sign-in, sessions and each user's CRM tokens.
+// People sign in with their CRM email and password; accounts with auth_source='local' (the break-glass admin,
+// demo installs) are checked against the dialer's own password hash and keep working when the CRM is down.
+'use strict';
+const crypto = require('node:crypto');
+const { db, getSetting, audit, checkPassword } = require('./db');
+const { HttpError } = require('./http-error');
+
+const MIN = 60000, MAX_FAILS = 5, WINDOW = 5 * MIN, LOCK = 5 * MIN;
+const maxAge = () => Math.max(1, +getSetting('session_max_hours') || 24) * 3600000, idleMax = () => Math.max(5, +getSetting('session_idle_min') || 720) * MIN;
+const list = k => String(getSetting(k) || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+const USER_COLS = 'id,username,email,name,role,reports_to,team,extension,crm_user_id,auth_source,must_change,active,is_tl';
+
+// set by the server: isBusy(userId) = the seat is on a call; onEnd(userId) = sessions of this user were closed
+const hooks = { isBusy: () => false, onEnd: () => {} };
+
+// ---------------- CRM REST client ----------------
+// passwords and tokens go over this link, so plain http is accepted only for a CRM on this same computer (tests)
+function crmBase() { const b = String(getSetting('crm_api_base') || '').trim().replace(/\/+$/, ''); return /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(b) ? b : ''; }
+// → { status, data, body }; status 0 = no usable answer (network error, timeout)
+async function crmRequest(method, path, { body, token, timeout = 8000 } = {}) {
+  try {
+    const r = await fetch(crmBase() + path, { method, signal: AbortSignal.timeout(timeout), redirect: 'error',
+      headers: Object.assign({ Accept: 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}, token ? { Authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => null);
+    return { status: r.status, data: j && j.status === true ? j.data || {} : null, body: j };
+  } catch (e) { return { status: 0, data: null, body: null }; }
+}
+
+// ---------------- CRM tokens (encrypted at rest, one row per user) ----------------
+function secretKey() { const k = Buffer.from(String(process.env.AKD_SECRET_KEY || ''), 'base64'); return k.length === 32 ? k : null; }
+function encrypt(text) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', secretKey(), iv);
+  const enc = Buffer.concat([c.update(text, 'utf8'), c.final()]); return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64');
+}
+function decrypt(blob) {
+  const b = Buffer.from(blob, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', secretKey(), b.subarray(0, 12));
+  d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+}
+const tokenRow = id => db.prepare('SELECT * FROM crm_tokens WHERE user_id=?').get(id);
+const dropTokens = id => db.prepare('DELETE FROM crm_tokens WHERE user_id=?').run(id);
+function saveTokens(userId, d) {
+  db.prepare(`INSERT INTO crm_tokens(user_id,access_enc,refresh_enc,expires_at,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET access_enc=excluded.access_enc, refresh_enc=excluded.refresh_enc, expires_at=excluded.expires_at, updated_at=excluded.updated_at`)
+    .run(userId, encrypt(d.access_token), encrypt(d.refresh_token), Date.now() + (+d.expires_in || 3600) * 1000, Date.now());
+}
+const refreshing = new Map();   // userId → Promise: the CRM rotates refresh tokens, so two refreshes must never run at once
+// The user's CRM access token, refreshed when it is about to expire. Throws HttpError 401 when they must sign in again.
+async function crmToken(userId) {
+  const row = tokenRow(userId); if (!row) throw new HttpError(401, 'Sign in again to keep saving to the CRM');
+  let access; try { access = decrypt(row.access_enc); } catch (e) { return lost(userId, 'cannot decrypt'); }   // AKD_SECRET_KEY was changed
+  if (row.expires_at - Date.now() >= MIN) return access;
+  if (!refreshing.has(userId)) refreshing.set(userId, refresh(userId, row).finally(() => refreshing.delete(userId)));
+  return refreshing.get(userId);
+}
+function lost(userId, why) { dropTokens(userId); audit(userId, 'crm-token-lost', why); throw new HttpError(401, 'Sign in again to keep saving to the CRM'); }
+async function refresh(userId, row) {
+  let old; try { old = decrypt(row.refresh_enc); } catch (e) { return lost(userId, 'cannot decrypt'); }
+  const r = await crmRequest('POST', '/auth/refresh', { body: { refresh_token: old } });
+  const cur = tokenRow(userId); if (!cur) throw new HttpError(401, 'Sign in again to keep saving to the CRM');   // signed out meanwhile
+  if (cur.refresh_enc !== row.refresh_enc) return decrypt(cur.access_enc);                                       // signed in again meanwhile
+  if (r.status === 200 && r.data && r.data.access_token && r.data.refresh_token) { saveTokens(userId, r.data); return r.data.access_token; }
+  if (r.status === 401 || r.status === 422) return lost(userId, 'refresh refused');
+  throw new HttpError(503, 'CRM is not reachable');
+}
+
+// ---------------- failed-attempt limit (in the database, so a restart does not reset it) ----------------
+function assertNotLocked(key) {
+  const a = db.prepare('SELECT * FROM login_attempts WHERE key=?').get(key); const left = a && a.locked_until ? a.locked_until - Date.now() : 0;
+  if (left > 0) { const m = Math.ceil(left / MIN); throw new HttpError(429, `Too many attempts — wait ${m} minute${m > 1 ? 's' : ''}`); }
+}
+function countFailure(key) {
+  const t = Date.now(); const a = db.prepare('SELECT * FROM login_attempts WHERE key=?').get(key);
+  const live = a && !a.locked_until && t - a.first_at < WINDOW; const n = live ? a.n + 1 : 1;
+  db.prepare('INSERT OR REPLACE INTO login_attempts(key,n,first_at,locked_until) VALUES(?,?,?,?)').run(key, n, live ? a.first_at : t, n >= MAX_FAILS ? t + LOCK : null);
+}
+function uncountFailure(key) { db.prepare('UPDATE login_attempts SET n=MAX(0,n-1), locked_until=NULL WHERE key=?').run(key); }
+
+// ---------------- sign-in ----------------
+async function login({ login: name, password, ip = '', ua = '' }) {
+  name = String(name || '').trim().toLowerCase().slice(0, 120); password = String(password || '');
+  const key = ip + ':' + name; assertNotLocked(key);
+  const u = name ? db.prepare('SELECT * FROM users WHERE username=? OR email=?').get(name, name) : null;
+  const refuse = counted => {
+    if (!counted) countFailure(key);
+    audit(u && u.id, 'signin-failed', { ip });   // never the typed text: people type passwords into the wrong box
+    throw new HttpError(401, 'Wrong email or password');
+  };
+  const localOk = () => !!(u && u.pass_hash && checkPassword(password, u.pass_hash));
+  if (!name || !password) refuse();
+
+  if ((u && u.auth_source === 'local') || getSetting('auth_mode') === 'local_only') {
+    if (!localOk()) refuse();
+    return open(u, 'local', { key, ip, ua });
+  }
+  if (!u && !name.includes('@')) refuse();   // not an email: the CRM cannot know it
+
+  // CRM down or not set up: only the named break-glass accounts may use their local password
+  const crmDown = (msg, counted) => {
+    if (u && list('break_glass_users').includes(u.username)) { if (!localOk()) refuse(counted); return open(u, 'break-glass', { key, ip, ua }); }
+    if (counted) uncountFailure(key);
+    throw new HttpError(503, msg);
+  };
+  if (!crmBase() || !secretKey()) { if (!u) refuse(); return crmDown('CRM sign-in is not set up on this server — ask your admin'); }
+  if (u && !u.email) throw new HttpError(403, 'Your account has no CRM email — ask your admin');
+
+  countFailure(key);   // counted before the wait, so parallel guesses cannot slip past the limit; cleared on success
+  const r = await crmRequest('POST', '/auth/login', { body: { email: u ? u.email : name, password } });
+  if (r.status === 401 || r.status === 422) refuse(true);
+  if (r.status === 429) { uncountFailure(key); throw new HttpError(429, 'The CRM is limiting sign-ins — wait a minute and try again'); }
+  const d = r.data, cu = d && d.user;
+  if (r.status !== 200 || !cu || !cu.id || !d.access_token || !d.refresh_token) return crmDown('CRM is not reachable — try again in a minute or ask your admin', true);
+  uncountFailure(key);
+  const email = String(cu.email || '').trim().toLowerCase();
+  const me = db.prepare("SELECT * FROM users WHERE crm_user_id=? AND auth_source='crm'").get(+cu.id)
+    || db.prepare("SELECT * FROM users WHERE email=? AND crm_user_id IS NULL AND auth_source='crm'").get(email);
+  if (!me) throw new HttpError(403, 'Your CRM account is not set up in the dialer — ask your admin');
+  if (!me.active || cu.is_active === false) throw new HttpError(403, 'Account disabled');
+  const taken = email && db.prepare('SELECT 1 FROM users WHERE (email=? OR username=?) AND id<>?').get(email, email, me.id);
+  db.prepare('UPDATE users SET crm_user_id=?, name=?, email=?, updated_at=? WHERE id=?').run(+cu.id, String(cu.name || me.name), email && !taken ? email : me.email, Date.now(), me.id);
+  saveTokens(me.id, d);
+  return open(me, 'crm', { key, ip, ua });
+}
+function open(u, source, { key, ip, ua }) {
+  if (!u.active) throw new HttpError(403, 'Account disabled');
+  const t = Date.now(), max = maxAge(), token = crypto.randomBytes(24).toString('hex');
+  db.prepare('DELETE FROM login_attempts WHERE key=?').run(key);
+  const single = list('single_session_roles').includes(u.role) && db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id).changes;
+  db.prepare('INSERT INTO sessions(token,user_id,created_at,last_seen,expires_at,ip,user_agent) VALUES(?,?,?,?,?,?,?)').run(token, u.id, t, t, t + max, ip, String(ua).slice(0, 200));
+  db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(t, u.id);
+  audit(u.id, 'signin', { ip, source });
+  if (single) hooks.onEnd(u.id, 'replaced');   // after the new session exists: the seat moves to the new browser, it is not logged out
+  return { token, maxAge: max / 1000, user: db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).get(u.id) };
+}
+
+// ---------------- sessions ----------------
+function sessionUser(token) {
+  if (!token) return null;
+  const s = db.prepare('SELECT * FROM sessions WHERE token=?').get(token); if (!s) return null;
+  const u = db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).get(s.user_id); if (!u || !u.active) return null;
+  const t = Date.now(), end = s.expires_at || s.created_at + maxAge();
+  // an expired session stays usable until the call and its wrap-up are finished
+  if ((t > end || t - s.last_seen > idleMax()) && !hooks.isBusy(u.id)) {
+    db.prepare('DELETE FROM sessions WHERE token=?').run(token); audit(u.id, 'session-expired', ''); hooks.onEnd(u.id, 'expired'); return null;
+  }
+  return u;
+}
+function touch(token) { const t = Date.now(); db.prepare('UPDATE sessions SET last_seen=? WHERE token=? AND last_seen<?').run(t, token, t - MIN); }
+function logout(token) {
+  const s = db.prepare('SELECT user_id FROM sessions WHERE token=?').get(token); if (!s) return;
+  if (hooks.isBusy(s.user_id)) throw new HttpError(409, 'Finish the current call first');
+  db.prepare('DELETE FROM sessions WHERE token=?').run(token); audit(s.user_id, 'signout', '');
+  if (!db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(s.user_id)) {
+    const row = tokenRow(s.user_id); dropTokens(s.user_id);
+    if (row && secretKey()) { try { crmRequest('POST', '/auth/logout', { token: decrypt(row.access_enc) }); } catch (e) { /* best effort */ } }
+  }
+  hooks.onEnd(s.user_id, 'signout');
+}
+function logoutAll(userId, byUserId) {
+  const n = db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId).changes;
+  if (byUserId) audit(byUserId, 'force-signout', { user: userId, sessions: n });
+  hooks.onEnd(userId, 'forced'); return n;
+}
+function housekeeping() {
+  const t = Date.now();
+  db.prepare('DELETE FROM login_attempts WHERE first_at<?').run(t - 86400000);
+  for (const s of db.prepare('SELECT token FROM sessions').all()) sessionUser(s.token);   // closes the expired ones
+}
+const crmLinked = u => u.auth_source !== 'crm' || !!tokenRow(u.id);
+
+module.exports = { login, logout, logoutAll, sessionUser, touch, crmToken, crmRequest, crmLinked, dropTokens, housekeeping, hooks, secretKey, crmBase };

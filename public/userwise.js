@@ -17,9 +17,9 @@ function uwFlags(r) {
 }
 VIEWS.userwise = async () => {
   const d0 = UW.from || uwYmd(today0()), d1 = UW.to || uwYmd(now());
-  $('#main').innerHTML = `<p class="lead">${ME.role === 'agent' ? 'Your team on one screen' : 'Every agent on one screen'} — live state, how the day was spent, calls by route (GSM SIM, operator line, WhatsApp) and messages (own WhatsApp, WATI, SMS). ${ME.role === 'agent' ? 'Click a card for that agent’s timeline of the day.' : 'Click a card for the full timeline and supervisor actions.'}</p>
+  $('#main').innerHTML = `<p class="lead">${ME.role === 'manager' ? 'Your team on one screen' : 'Every agent on one screen'} — live state, how the day was spent, calls by route (GSM SIM, operator line, WhatsApp) and messages (own WhatsApp, WATI, SMS). Click a card for the full timeline and live actions.</p>
    <div class="filters"><label class="f">From<input type="date" id="uwF" value="${d0}"></label><label class="f">To<input type="date" id="uwT" value="${d1}"></label>
-   ${ME.role === 'agent' ? `<label class="f">Team<input id="uwTeam" value="${esc(ME.team || '')}" disabled></label>` : `<label class="f">Team<select id="uwTeam"><option value="">All teams</option>${CFG.teams.map(t => `<option ${t === UW.team ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`}
+   ${`<label class="f">Team<select id="uwTeam"><option value="">All teams</option>${CFG.teams.map(t => `<option ${t === UW.team ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`}
    <label class="f">Sort<select id="uwSort">${opt({ name: 'Name', state: 'Live state', talk: 'Talk time', occ: 'Occupancy', handled: 'Calls handled', wa: 'WhatsApp calls', msgs: 'Messages', appts: 'Appointments', pcwa: 'PC time in WhatsApp', pcnon: 'PC non-work time', flags: 'Needs attention' }, UW.sort)}</select></label>
    <label class="f">Search<input type="text" id="uwQ" value="${esc(UW.q)}" placeholder="Agent name"></label><button class="btn pri" id="uwGo">Apply</button>
    <span class="sp"></span><div class="sctabs" style="margin:0">${[['cards', '▦ Cards'], ['table', '☰ Table']].map(([k, n]) => `<button class="${UW.view === k ? 'on' : ''}" onclick="UW.view='${k}';uwRender()">${n}</button>`).join('')}</div></div>
@@ -100,19 +100,3 @@ LIVE.userwise = () => {
   document.querySelectorAll('[data-uw]').forEach(el => { el.innerHTML = uwStateHtml(by[+el.dataset.uw]); });
   if (now() - UW.t > 60000 && ROUTE === 'userwise') { UW.t = now(); const d0 = UW.from || uwYmd(today0()), d1 = UW.to || uwYmd(now()); api(`/api/userwise?${new URLSearchParams({ from: new Date(d0 + 'T00:00:00').getTime(), to: new Date(d1 + 'T23:59:59').getTime() + 1000, team: UW.team })}`).then(d => { UW.data = d; uwRender(); }).catch(() => {}); }
 };
-
-/* Team Leader: clicking a team member shows that agent's day as a timeline (no supervisor actions) */
-const _uwOpenAgent = window.openAgent;
-window.openAgent = id => { if (ME.role !== 'agent') return _uwOpenAgent(id); uwTeamTimeline(id); };
-async function uwTeamTimeline(id) {
-  const r = (UW.data && UW.data.rows || []).find(x => x.id === id) || { name: '' };
-  const d0 = UW.from || uwYmd(today0()), d1 = UW.to || uwYmd(now());
-  const segs = await api(`/api/timeline?${new URLSearchParams({ userId: id, from: new Date(d0 + 'T00:00:00').getTime(), to: new Date(d1 + 'T23:59:59').getTime() + 1000 })}`);
-  const NAME = { TALK: 'Talking', HOLD: 'On hold', RING: 'Ringing', ACW: 'Wrap-up (after call)', IDLE: 'Idle – waiting', BREAK: 'Break', OFF: 'Logged out' };
-  modal(`<h2>${esc(r.name)} <span class="sub">${esc(d0 === d1 ? d0 : d0 + ' to ' + d1)}</span></h2>
-   <div class="uwtimes"><span>Login <b>${hms(r.login || 0)}</b></span><span>Talk <b>${hms(r.talk || 0)}</b></span><span>Wrap-up <b>${hms(r.acw || 0)}</b></span><span>Idle <b>${hms(r.idle || 0)}</b></span><span>Break <b>${hms(r.brk || 0)}</b></span></div>
-   <div style="max-height:60vh;overflow:auto;margin-top:10px">${table('tlt', [{ k: 'start', n: 'From', l: 1, f: v => clk(v) }, { k: 'end', n: 'To', l: 1, f: v => clk(v) }, { k: 'state', n: 'State', l: 1, f: v => `<span class="dot" style="background:${(ST[v] || ST.OFF)[1]}"></span> ${NAME[v] || v}` }, { k: 'reason', n: 'Reason', l: 1, f: v => esc(v || '') }, { k: 'dur', n: 'Time', f: v => mss(v) }], segs.map(x => Object.assign(x, { dur: (x.end - x.start) / 1000 })))}</div>
-   <div class="ctl"><button class="btn" onclick="closeModal()">Close</button></div>`);
-}
-const _uwLive = LIVE.userwise;
-LIVE.userwise = () => { if (ME.role === 'agent' && UW.data && SNAP && SNAP.agents && now() - UW.t > 20000) UW.t = now() - 61000; _uwLive(); };

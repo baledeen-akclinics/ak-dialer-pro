@@ -9,7 +9,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'akd-test-'));
 process.env.AKD_DATA = dir;
 process.env.AKD_ENV_FILE = path.join(dir, 'no.env');          // never read the developer's own .env in tests
 process.env.AKD_INITIAL_PASSWORD = 'Test-Initial-123';
-for (const k of ['AKD_TELEPHONY_DRIVER', 'AKD_ARI_URL', 'AKD_ARI_USER', 'AKD_ARI_PASS', 'AKD_ARI_APP', 'AKD_CRM_API_BASE']) delete process.env[k];
+for (const k of ['AKD_TELEPHONY_DRIVER', 'AKD_ARI_URL', 'AKD_ARI_USER', 'AKD_ARI_PASS', 'AKD_ARI_APP', 'AKD_CRM_API_BASE', 'AKD_SECRET_KEY']) delete process.env[k];
 process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* Windows may still hold the DB file */ } });
 
 const dbm = require('../server/db');
@@ -40,11 +40,11 @@ function makeEngine() {
   return { engine, driver };
 }
 
-function addAgent(engine, o = {}) {
+function addAgent(engine, o = {}) {   // isTl: a manager (Team Leader)
   const n = uniq();
-  const id = Number(db.prepare("INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at,is_tl) VALUES(?,?,?,?,?,'x',0,1,?,?)")
-    .run('t.agent' + n, 'Test Agent ' + n, o.role || 'agent', o.team || 'Test Team', String(9000 + n), Date.now(), o.isTl ? 1 : 0).lastInsertRowid);
-  engine.loadAgents();
+  const id = Number(db.prepare("INSERT INTO users(username,name,role,team,extension,auth_source,pass_hash,must_change,active,created_at,is_tl,reports_to) VALUES(?,?,?,?,?,'local','x',0,1,?,?,?)")
+    .run('t.agent' + n, 'Test Agent ' + n, o.role || (o.isTl ? 'manager' : 'agent'), o.team || 'Test Team', String(9000 + n), Date.now(), o.isTl ? 1 : 0, o.reportsTo || null).lastInsertRowid);
+  require('../server/scope').changed(); engine.loadAgents();
   return engine.agents.get(id);
 }
 

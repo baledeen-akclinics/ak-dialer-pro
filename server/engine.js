@@ -4,6 +4,7 @@ const EventEmitter = require('node:events');
 const crypto = require('node:crypto');
 const { db, getSetting, setSetting, audit } = require('./db');
 const gsm = require('./gsm');
+const { isCaller, can } = require('./scope');
 
 const now = () => Date.now();
 const S = { OFF: 'OFF', IDLE: 'IDLE', RING: 'RING', TALK: 'TALK', HOLD: 'HOLD', ACW: 'ACW', BREAK: 'BREAK' };
@@ -115,7 +116,9 @@ class Engine extends EventEmitter {
     this.finishUnconnected(c, ['no_answer', 'busy', 'not_on_whatsapp'].includes(result) ? result : 'no_answer');
   }
   loadAgents() {
-    for (const u of db.prepare("SELECT * FROM users WHERE active=1 AND role IN ('agent','supervisor','qa','admin')").all()) {
+    const active = db.prepare('SELECT * FROM users WHERE active=1').all(); const ids = new Set(active.map(u => u.id));
+    for (const a of [...this.agents.values()]) if (!ids.has(a.id) && !a.callId) { if (a.state !== S.OFF) this.setState(a, S.OFF); this.agents.delete(a.id); }   // disabled accounts leave the floor
+    for (const u of active) {
       const prev = this.agents.get(u.id);
       this.agents.set(u.id, Object.assign(prev || { state: S.OFF, since: now(), evId: null, callId: null, online: 0, bot: false, campaignId: null, lastCallEnd: null, pauseAfterCall: null, profile: botProfile(u.id) },
         { id: u.id, name: u.name, username: u.username, role: u.role, team: u.team, extension: u.extension, crmUserId: u.crm_user_id }));
@@ -213,8 +216,8 @@ class Engine extends EventEmitter {
   // ---- international call: Team Leaders only, only through SIMs marked "international" ----
   intlDial(userId, { number, leadId }) {
     const a = this.agents.get(userId); if (a && a.preview) this.releasePreview(a, true);
-    const u = db.prepare('SELECT is_tl, team FROM users WHERE id=?').get(userId);
-    if (!u || !u.is_tl) throw new Error('International calling is only for Team Leaders');
+    const u = db.prepare('SELECT role, extension FROM users WHERE id=?').get(userId);
+    if (!can(u, 'call.intl') || !u.extension) throw new Error('International calling is only for Team Leaders');
     if (!a || a.state !== S.IDLE) throw new Error('Be Ready (idle) to dial');
     let lead = leadId ? q.leadById.get(+leadId) : null; let num = lead ? String(lead.phone) : String(number || '');
     num = num.replace(/[^\d+]/g, '').replace(/^\+/, '').replace(/^00/, '');
@@ -549,7 +552,7 @@ class Engine extends EventEmitter {
   botsTick() {
     const on = getSetting('sim_bots') === '1';
     for (const a of this.agents.values()) {
-      if (a.role !== 'agent') continue;
+      if (!isCaller(a.role)) continue;
       if (!on || a.online) { if (a.bot && a.state === S.OFF) a.bot = false; if (a.bot && !on && !a.callId) { this.setState(a, S.OFF); a.bot = false; } continue; }
       if (!a.bot && a.state === S.OFF) { a.bot = true; try { this.login(a.id); } catch (e) {} continue; }
       if (!a.bot) continue;
@@ -574,7 +577,7 @@ class Engine extends EventEmitter {
     const t = now(), ia = +getSetting('idle_alert') * 1000, aa = +getSetting('acw_alert') * 1000, ga = +getSetting('gap_alert') * 1000;
     let breaks = {}; try { breaks = JSON.parse(getSetting('breaks')); } catch (e) {}
     for (const a of this.agents.values()) {
-      if (a.state === S.OFF || a.role !== 'agent') continue; const d = t - a.since; const k = a.id + ':' + a.since;
+      if (a.state === S.OFF || !isCaller(a.role)) continue; const d = t - a.since; const k = a.id + ':' + a.since;
       if (a.state === S.IDLE && d > ia) this.alert(k + ':idle', a, 'crit', `Idle ${Math.round(d / 1000)}s`);
       if (a.state === S.ACW && d > aa) this.alert(k + ':acw', a, 'warn', `ACW ${Math.round(d / 1000)}s — CRM update pending`);
       if (a.state === S.BREAK) { const al = (breaks[a.reason] ?? 0) * 60000; if (!al) this.alert(k + ':unap', a, 'crit', `Unapproved break: ${a.reason}`); else if (d > al) this.alert(k + ':over', a, 'crit', `${a.reason} overrun`); }
@@ -587,7 +590,7 @@ class Engine extends EventEmitter {
   // ---------------- snapshot for live screens ----------------
   snapshot() {
     const t = now();
-    const agents = [...this.agents.values()].filter(a => a.role === 'agent').map(a => {
+    const agents = [...this.agents.values()].filter(a => isCaller(a.role)).map(a => {
       const c = a.callId ? this.calls.get(a.callId) : null;
       return { id: a.id, name: a.name, team: a.team, state: a.state, since: a.since, reason: a.reason, campaignId: a.campaignId, bot: a.bot, online: a.online, screen: a.screen, lastCallEnd: a.lastCallEnd,
         call: c ? { id: c.id, mode: c.mode, dir: c.dir, phone: c.phone, state: c.state, start: c.start, connect: c.connect, leadName: c.lead ? c.lead.name : '', leadId: c.lead ? c.lead.id : null, crmLeadId: c.lead ? c.lead.crm_lead_id : null } : null };
@@ -595,7 +598,7 @@ class Engine extends EventEmitter {
     const calls = [...this.calls.values()].map(c => ({ virtual: !!c.virtual, mode: c.mode, id: c.id, dir: c.dir, phone: c.phone, state: c.state, start: c.start, connect: c.connect, queuedAt: c.queuedAt, userId: c.userId, campaignId: c.campaignId, leadName: c.lead ? c.lead.name : '', tries: c.tries || 0 }));
     const campaigns = [...this.camp.values()].map(cs => ({ id: cs.c.id, name: cs.c.name, type: cs.c.type, status: cs.c.status, ratio: cs.ratio || 0, k: cs.k, abandonPct: cs.abandonPct || 0, connectRate: cs.connectRate || 0, target: cs.c.target_abandon, maxRatio: cs.c.max_ratio,
       inflight: calls.filter(c => c.campaignId === cs.c.id && ['dialing', 'ringing'].includes(c.state)).length, agents: agents.filter(a => a.campaignId === cs.c.id && a.state !== 'OFF').length, dialed: cs.dialedToday }));
-    return { t, agents, calls, campaigns, alerts: this.alerts.slice(0, 80), lines: { inUse: calls.filter(c => !c.virtual && !['acw', 'done'].includes(c.state)).length, cap: +getSetting('max_lines_total') || 80 }, gsm: (() => { const s = gsm.summary(); return { busy: s.busy, enabled: s.enabled, blocked: s.blocked, available: s.available, ports: s.ports }; })() };
+    return { t, agents, calls, campaigns, alerts: this.alerts, lines: { inUse: calls.filter(c => !c.virtual && !['acw', 'done'].includes(c.state)).length, cap: +getSetting('max_lines_total') || 80 }, gsm: (() => { const s = gsm.summary(); return { busy: s.busy, enabled: s.enabled, blocked: s.blocked, available: s.available, ports: s.ports }; })() };
   }
 }
 // ---------------- helpers ----------------

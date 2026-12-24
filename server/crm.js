@@ -79,7 +79,7 @@ async function importFollowups({ campaignId, date, statuses }) {
   const [rows] = await p.query(`SELECT l.id, l.name, l.mobile, l.city, l.lead_status_id, l.lead_owner_id, l.followup_date, pc.name AS proc, ls.source AS src
     FROM leads l LEFT JOIN procedure_categories pc ON pc.id=l.procedure_category_id LEFT JOIN lead_sources ls ON ls.id=l.lead_source_id
     WHERE l.deleted_at IS NULL AND l.followup_date >= ? AND l.followup_date < DATE_ADD(?, INTERVAL 1 DAY) AND l.lead_status_id IN (${st.map(() => '?').join(',')})`, [date, date, ...st]);
-  const owners = Object.fromEntries(db.prepare("SELECT id, crm_user_id FROM users WHERE crm_user_id IS NOT NULL AND role='agent'").all().map(u => [u.crm_user_id, u.id]));
+  const owners = Object.fromEntries(db.prepare("SELECT id, crm_user_id FROM users WHERE crm_user_id IS NOT NULL AND role IN ('agent','manager')").all().map(u => [u.crm_user_id, u.id]));
   const ins = db.prepare("INSERT INTO leads(campaign_id,crm_lead_id,name,phone,city,procedure,source,grade,assigned_user_id,status,followup_at,priority,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
   const exists = db.prepare("SELECT id FROM leads WHERE campaign_id=? AND crm_lead_id=? AND status IN ('new','retry','callback')");
   let added = 0, skipped = 0;

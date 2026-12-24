@@ -48,7 +48,7 @@ if (!hasCamp('Daily Dump – My Own Leads') && db.prepare("SELECT COUNT(*) n FRO
 // fresh leads are worked in preview mode
 if (!getSetting('upg_fresh_preview')) { db.prepare("UPDATE campaigns SET type='preview', preview_sec=15 WHERE name LIKE 'Fresh Leads%' AND type='predictive'").run(); setSetting('upg_fresh_preview', '1'); }
 // Team Leader accounts (one per team) if none exist yet
-if (!db.prepare('SELECT COUNT(*) n FROM users WHERE is_tl=1').get().n) {
+if (!getSetting('upg_users_v2') && !db.prepare('SELECT COUNT(*) n FROM users WHERE is_tl=1').get().n) {
   const { initialPasswordHash, TEAMS } = require('./db');
   const ins = db.prepare("INSERT OR IGNORE INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at,is_tl) VALUES(?,?,?,?,?,?,1,1,?,1)");
   const tls = (TEAMS || []).map((team, i) => { const tl = String(team).split(' ').slice(1).join(' ') || 'TL ' + (i + 1); return { team, tl, i, username: 'tl.' + tl.toLowerCase().replace(/[^a-z0-9]/g, '') }; });
@@ -76,7 +76,7 @@ module.exports = { recover, autoImport };
 if (!getSetting('upg_dump_predictive')) { db.prepare("UPDATE campaigns SET type='predictive', max_ratio=MAX(max_ratio,2.5) WHERE name LIKE 'Daily Dump%' AND type='preview' AND ownership='strict'").run(); setSetting('upg_dump_predictive', '1'); }
 
 // a third supervisor (3 supervisors in all); must set their own password at first sign-in
-if (!db.prepare("SELECT id FROM users WHERE username='sup3'").get()) { try { db.prepare("INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at) VALUES('sup3','Supervisor 3','supervisor','Floor',?,?,1,1,?)").run(db.prepare("SELECT id FROM users WHERE extension='1005'").get() ? null : '1005', require('./db').initialPasswordHash(['sup3']), Date.now()); } catch (e) { console.error('[upgrade] sup3:', e.message); } }
+if (!getSetting('upg_users_v2') && !db.prepare("SELECT id FROM users WHERE username='sup3'").get()) { try { db.prepare("INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at) VALUES('sup3','Supervisor 3','supervisor','Floor',?,?,1,1,?)").run(db.prepare("SELECT id FROM users WHERE extension='1005'").get() ? null : '1005', require('./db').initialPasswordHash(['sup3']), Date.now()); } catch (e) { console.error('[upgrade] sup3:', e.message); } }
 
 // ---- versions up to 1.8.6 created accounts with well-known default passwords (printed in the README);
 // any account still using one must choose its own password at its next sign-in. Runs once.
@@ -91,3 +91,54 @@ if (!getSetting('upg_default_pw_check')) {
   setSetting('upg_default_pw_check', '1');
   if (n) { audit(null, 'default-passwords-flagged', { accounts: n }); console.log(`  Security: ${n} accounts still used a default password and must set their own at next sign-in`); }
 }
+
+// ---- Module 1: manager role, reports_to tree, CRM sign-in ----
+add('sessions', 'expires_at INTEGER'); add('sessions', 'ip TEXT'); add('sessions', 'user_agent TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS crm_tokens(user_id INTEGER PRIMARY KEY, access_enc TEXT, refresh_enc TEXT, expires_at INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY, n INTEGER, first_at INTEGER, locked_until INTEGER);
+CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit(ts);
+CREATE INDEX IF NOT EXISTS ix_audit_user ON audit(user_id, ts);`);
+
+// SQLite cannot change a CHECK constraint, so the users table is rebuilt once. Team Leaders become managers, each agent
+// reports to the manager of their team, and managers report to a supervisor only when that is certain (exactly one).
+function usersV2() {
+  const { DATA_DIR, seeded } = require('./db');
+  if (!seeded) {   // a copy of the database as it was, outside the normal rotation; without it the upgrade stops
+    const f = require('node:path').join(DATA_DIR, 'backups', `before-module1-${Date.now()}.db`);
+    db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`); console.log('  Upgrade: database copied to ' + f);
+  }
+  const NEW = ['id', 'username', 'email', 'name', 'role', 'reports_to', 'team', 'is_tl', 'extension', 'crm_user_id', 'auth_source', 'pass_hash', 'must_change', 'active', 'wa_number', 'last_login_at', 'created_at', 'updated_at'];
+  db.exec('PRAGMA foreign_keys=OFF');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec(`CREATE TABLE users_new(
+      id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, email TEXT UNIQUE, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('admin','supervisor','manager','agent','qa')),
+      reports_to INTEGER REFERENCES users(id), team TEXT, is_tl INTEGER DEFAULT 0, extension TEXT, crm_user_id INTEGER UNIQUE,
+      auth_source TEXT NOT NULL DEFAULT 'crm' CHECK(auth_source IN ('crm','local')), pass_hash TEXT, must_change INTEGER DEFAULT 0,
+      active INTEGER DEFAULT 1, wa_number TEXT, last_login_at INTEGER, created_at INTEGER, updated_at INTEGER)`);
+    const old = db.prepare('PRAGMA table_info(users)').all();
+    for (const c of old) if (!NEW.includes(c.name)) db.exec(`ALTER TABLE users_new ADD COLUMN "${c.name}" ${c.type}`);   // columns this version does not know are kept
+    const keep = old.map(c => c.name).filter(c => !['role', 'is_tl', 'crm_user_id', 'auth_source'].includes(c)).map(c => `"${c}"`).join(',');
+    // two accounts with the same CRM user: the first keeps the link
+    const dup = db.prepare('SELECT id, crm_user_id FROM users WHERE crm_user_id IS NOT NULL AND id NOT IN (SELECT MIN(id) FROM users WHERE crm_user_id IS NOT NULL GROUP BY crm_user_id)').all();
+    // everyone keeps signing in with the password they have until the admin links them to the CRM
+    db.exec(`INSERT INTO users_new(${keep},role,is_tl,crm_user_id,auth_source)
+      SELECT ${keep}, CASE WHEN role='agent' AND is_tl=1 THEN 'manager' ELSE role END, CASE WHEN role='agent' AND is_tl=1 THEN 1 ELSE 0 END,
+        CASE WHEN id IN (SELECT MIN(id) FROM users WHERE crm_user_id IS NOT NULL GROUP BY crm_user_id) THEN crm_user_id END, 'local' FROM users`);
+    db.exec('DROP TABLE users; ALTER TABLE users_new RENAME TO users; CREATE INDEX ix_users_reports ON users(reports_to); CREATE INDEX ix_users_role ON users(role, active)');
+    db.exec("UPDATE users SET reports_to=(SELECT MIN(m.id) FROM users m WHERE m.role='manager' AND m.active=1 AND m.team=users.team) WHERE role='agent' AND team IS NOT NULL");
+    const ids = role => db.prepare('SELECT id FROM users WHERE role=? AND active=1 ORDER BY id').all(role).map(r => r.id);
+    const admins = ids('admin'), sups = ids('supervisor'), set = db.prepare('UPDATE users SET reports_to=? WHERE id=?');
+    if (admins.length === 1) for (const id of [...sups, ...ids('qa')]) set.run(admins[0], id);
+    if (sups.length === 1 || (seeded && sups.length)) ids('manager').forEach((id, i) => set.run(sups[i % sups.length], id));   // demo accounts are spread evenly
+    const open = db.prepare("SELECT COUNT(*) n FROM users WHERE active=1 AND role<>'admin' AND reports_to IS NULL").get().n;
+    setSetting('upg_users_v2', '1');
+    audit(null, 'users-upgraded', { crmLinksDropped: dup, withoutManager: open });
+    db.exec('COMMIT');
+    if (open) console.log(`  Upgrade: ${open} users do not report to anyone yet. Until the admin sets "Reports to" on the Users page, no supervisor or manager sees them.`);
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (x) { /* not in a transaction */ } throw e; }
+  finally { db.exec('PRAGMA foreign_keys=ON'); }
+}
+if (!getSetting('upg_users_v2')) usersV2();

@@ -6,7 +6,7 @@ let ACT_LAST = 0, ACT_MISS = 0;
 function actDayStart() { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
 function isoLocal(d) { const o = -d.getTimezoneOffset(), s = o >= 0 ? '+' : '-', p = n => String(Math.floor(Math.abs(n))).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${s}${p(o / 60)}:${p(o % 60)}`; }
 async function actTick() {
-  if (!CFG || !CFG.activity || !CFG.activity.enabled || ME.role !== 'agent') return;
+  if (!CFG || !CFG.activity || !CFG.activity.enabled || !isCaller(ME)) return;
   if (Date.now() - ACT_LAST < 60000) return; ACT_LAST = Date.now();
   try {
     const ctl = new AbortController(); setTimeout(() => ctl.abort(), 8000);

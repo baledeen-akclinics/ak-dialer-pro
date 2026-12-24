@@ -4,6 +4,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { db, getSetting, setSetting, audit } = require('./db');
+const { isCaller, leadInScope } = require('./scope');
 const gsm = require('./gsm');
 
 db.exec(`
@@ -164,14 +165,12 @@ function check(u, lead, ch, own) {
   const d0 = today0();
   const mine = db.prepare("SELECT COUNT(*) n FROM messages WHERE user_id=? AND channel=? AND direction='out' AND created_at>=?").get(u.id, ch, d0).n;
   const cap = +S(ch === 'sms' ? 'msg_agent_daily_sms' : 'msg_agent_daily_wa');
-  if (u.role === 'agent' && cap && mine >= cap) throw new Error(`Daily ${ch === 'sms' ? 'SMS' : 'WhatsApp'} limit reached (${cap}) — ask your supervisor`);
+  if (isCaller(u.role) && cap && mine >= cap) throw new Error(`Daily ${ch === 'sms' ? 'SMS' : 'WhatsApp'} limit reached (${cap}) — ask your supervisor`);
   const toLead = db.prepare("SELECT COUNT(*) n FROM messages WHERE phone=? AND direction='out' AND created_at>=? AND status<>'failed'").get(last10(lead.phone), d0).n;
   if (toLead >= (+S('msg_lead_daily_max') || 3)) throw new Error(`This customer already got ${toLead} messages today`);
 }
 function canAccess(u, lead) {
-  if (u.role === 'admin' || u.role === 'supervisor') return true;
-  if (u.role !== 'agent') return false;
-  if (lead.assigned_user_id === u.id || lead.callback_user_id === u.id) return true;
+  if (leadInScope(u, lead)) return true;
   const a = engine && engine.agents.get(u.id); const c = a && a.callId ? engine.calls.get(a.callId) : null;
   return !!(c && c.lead && c.lead.id === lead.id);
 }
@@ -245,7 +244,8 @@ function hook(kind, b, q) {
 // ---------- tracking & reports ----------
 const pct = (a, b) => b ? Math.round(a * 1000 / b) / 10 : 0;
 function agentRows(from, to, filter = {}) {
-  let us = "SELECT id,name,team FROM users WHERE role IN ('agent','supervisor','admin') AND active=1"; const p = [];
+  let us = "SELECT id,name,team FROM users WHERE role IN ('agent','manager','supervisor','admin') AND active=1"; const p = [];
+  if (filter.scope) us += ` AND id IN (${filter.scope.map(Number).join(',') || 0})`;
   if (filter.team) { us += ' AND team=?'; p.push(filter.team); }
   const users = db.prepare(us).all(...p);
   const agg = Object.fromEntries(db.prepare(`SELECT user_id,

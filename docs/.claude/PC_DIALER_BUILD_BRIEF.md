@@ -138,9 +138,9 @@ Location: `AK_Dialer_Pro_v1.8.6/ak-dialer-pro` (same code as GitHub `baledeen-ak
   `db.js` (schema, settings, password hashing with scrypt).
 
 ### 5.3 SQLite schema (abridged)
-- `users(id, username, name, role ∈ admin|supervisor|qa|agent, team, extension, crm_user_id, pass_hash,
-  must_change, active, …)` + later columns `is_tl`, `wa_number`. **Team Leaders are `role=agent|supervisor` with
-  `is_tl=1` and a `team`**; there is no "reports to" link.
+- `users(id, username, email, name, role ∈ admin|supervisor|manager|agent|qa, reports_to, team, extension, crm_user_id,
+  auth_source ∈ crm|local, pass_hash, must_change, active, wa_number, last_login_at, …)`. Team Leaders are `role=manager`;
+  `is_tl` is kept only for old code and equals `role=manager`. `crm_tokens` holds each user's encrypted CRM tokens.
 - `campaigns(type ∈ predictive|progressive|preview|inbound, status, max_ratio, target_abandon, ring_timeout,
   max_attempts, retry_minutes, start_time, end_time, caller_id, wrapup_sec, amd, recording, inbound_did, crm_sync…)`
 - `campaign_agents(campaign_id, user_id)`
@@ -498,3 +498,8 @@ Rough total: 9–11 weeks. These are estimates, not commitments.
   - Tests: `npm test` runs `node --test`, 42 tests covering dialling safety, the agent state machine, the GSM SIM pool and config/security.
     ESLint 9 runs as `npm run lint` with 0 errors. GitHub Actions CI runs lint and tests on Node 22.
   - Still open from Phase 0: written company permission for the code (Q13). The PDF manuals in `docs/` (not checked) may still show the old default passwords.
+- 2026-12-24 — **Module 1 built** (branch `module-1-auth-hierarchy`): `server/auth.js` (CRM and local sign-in, sessions, encrypted CRM
+  tokens), `server/scope.js` (`can`, `scopeOf`, `scopeSql`), `server/users.js` (users, moves, import, tree), migration `upg_users_v2`.
+  Every route checks a permission and the scope. Not yet tried against the real CRM or on a copy of the live 1.8.6 database.
+  - **CRM team to act:** `/auth/login` allows 5 tries a minute per IP, and all dialer sign-ins come from one server IP.
+    A shift start will hit that limit, so the dialer server's IP needs a higher one.

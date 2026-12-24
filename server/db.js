@@ -79,6 +79,9 @@ const DEFAULT_SETTINGS = {
   // server capacity profile (Settings → Server). Defaults suit a 4-core / 16 GB / SATA-HDD server such as the Dell PowerEdge T40
   server_profile: 'standard', max_lines_total: '80', report_cache_sec: '20',
   backup_dir: '', backup_keep: '28', recording_compress: '1', recording_retention_days: '180', maintenance_hour: '2',
+  // sign-in (server/auth.js)
+  auth_mode: 'crm_then_local',               // crm_then_local | local_only
+  session_max_hours: '24', session_idle_min: '720', break_glass_users: 'admin', single_session_roles: 'agent,manager', cookie_secure: '0',
   crm_mode: 'dry_run',                       // off | dry_run | live
   crm_host: '', crm_port: '3306', crm_user: '', crm_pass: '', crm_db: 'intelli_akcrm_laravel',
   idle_alert: '90', acw_alert: '120', gap_alert: '180', break_overrun_grace: '60', safe_harbor_sec: '2',
@@ -164,8 +167,9 @@ function seed() {
     db.exec('COMMIT');
   }
 }
-if (fresh || !db.prepare('SELECT COUNT(*) n FROM users').get().n) seed();
+const seeded = fresh || !db.prepare('SELECT COUNT(*) n FROM users').get().n;
+if (seeded) seed();
 
 function audit(userId, action, detail) { db.prepare('INSERT INTO audit(user_id,action,detail,ts) VALUES(?,?,?,?)').run(userId || null, action, typeof detail === 'string' ? detail : JSON.stringify(detail || {}), Date.now()); }
 
-module.exports = { db, DATA_DIR, DB_FILE, hashPassword, checkPassword, initialPasswordHash, getSetting, setSetting, audit, TEAMS };
+module.exports = { db, seeded, DATA_DIR, DB_FILE, hashPassword, checkPassword, initialPasswordHash, getSetting, setSetting, audit, TEAMS };

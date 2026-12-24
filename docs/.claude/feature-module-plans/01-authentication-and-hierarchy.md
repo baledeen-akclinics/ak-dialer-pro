@@ -310,3 +310,13 @@ Search for `need(`, `is_tl`, `u.role ===`, `tlTeam` and replace each with `can`/
 - **CONFIRM:** session length — one working day (24 h absolute, 12 h idle) is the default.
 - Should agents be able to sign in on two PCs at once? Default **no**: a new sign-in for an agent ends their
   other sessions (prevents two panels driving one seat). Setting `single_session_roles=agent,manager`.
+
+## 14. Built 2026-12-24 — differences from this plan
+- Extra permissions: `campaigns.view`, `gsm.view`, `system.view`, `system.manage`, `dnc.edit`, `dnc.remove`, `messages.track`. The list is in `server/scope.js`.
+- Extra route `GET /api/people` (names only) for filters; `/api/users` needs `users.view`.
+- On upgrade, managers are linked to a supervisor only when there is exactly one; otherwise the Users page lists who reports to nobody.
+- Upgraded accounts stay `auth_source=local` until the admin switches them to CRM sign-in.
+- A session that expires during a call stays open until the call and wrap-up end. Sign-out during a call is refused (409).
+- `AKD_CRM_API_BASE` must be https.
+- Not built, waiting for the CRM team: picking a user from the CRM, creating users automatically, CRM role suggestions, hierarchy from the CRM.
+- Still to do from §11 and §12: sign-in against staging, and the upgrade on a real 1.8.6 database copy.
