@@ -22,7 +22,8 @@ const oldHead = oldPj.includes(MARK_A) && oldPj.includes(MARK_B) ? oldPj.slice(o
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 for (const f of ['pjsip.conf', 'extensions.conf', 'ari.conf', 'http.conf', 'rtp.conf', 'softphone-accounts.csv', 'gsm-port-accounts.csv']) { if (read(f)) fs.copyFileSync(path.join(out, f), path.join(out, f + '.bak-' + stamp)); }
 const users = db.prepare("SELECT username, name, role, extension FROM users WHERE active=1 AND extension IS NOT NULL AND extension<>'' ORDER BY extension").all();
-const ariPass = (oldAri.match(/^password\s*=\s*(\S+)/m) || [])[1] || newPw();
+// AKD_ARI_PASS in .env wins, so Asterisk and the dialer always agree; else keep the existing one, else a new random one
+const ariPass = process.env.AKD_ARI_PASS || (oldAri.match(/^password\s*=\s*(\S+)/m) || [])[1] || newPw();
 
 let pjsip = `; ===== AK Dialer Pro — generated ${new Date().toISOString()} =====
 [global]

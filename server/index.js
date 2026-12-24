@@ -127,6 +127,8 @@ async function api(req, res, url) {
     if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(b.new || '')) return fail(res, 400, 'Use at least 8 characters with letters and numbers');
     db.prepare('UPDATE users SET pass_hash=?, must_change=0 WHERE id=?').run(hashPassword(b.new), u.id); audit(u.id, 'password-changed', ''); return ok(res);
   }
+  // a temporary password (first start, or reset by an admin) must be replaced before anything else works
+  if (u.must_change) return fail(res, 403, 'Set your own password first');
   if (p === '/api/stream') return stream(req, res, u);
 
   // ---- agent actions ----
@@ -537,6 +539,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  AK Dialer Pro v${VERSION} running`);
   console.log(`  Open:      http://localhost:${PORT}   (other PCs: http://<this-computer-IP>:${PORT})`);
   console.log(`  Telephony: ${engine.driver.status().driver}   CRM: ${getSetting('crm_mode')}   Data: ${DB_FILE}\n`);
+  if (getSetting('telephony_driver') === 'asterisk' && ['', 'change-me'].includes(getSetting('ari_pass'))) console.warn('  WARNING: the Asterisk ARI password is empty or the old default. Set AKD_ARI_PASS in .env (and the same password in Asterisk ari.conf).\n');
 });
 process.on('SIGINT', () => { console.log('Saving and stopping…'); for (const a of engine.agents.values()) if (a.evId) db.prepare('UPDATE agent_events SET end=? WHERE id=?').run(Date.now(), a.evId); process.exit(0); });
 process.on('SIGTERM', () => process.emit('SIGINT'));

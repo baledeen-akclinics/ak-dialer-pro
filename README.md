@@ -24,14 +24,24 @@ GSM Gateways page: live status of every SIM port, per-SIM daily/hourly limits, a
 
 Then open `http://<server-ip>:8080` from any PC on the network (use Chrome or Edge).
 
-## Default sign-ins (change all of them before go-live)
+## First sign-in
+On first start the dialer creates the admin, supervisor, QA, agent and Team Leader accounts. No password is written in the code.
+All of these accounts get one initial password: `AKD_INITIAL_PASSWORD` from `.env`, or else a random password the server writes to `<data folder>/initial-password.txt`.
+Every account must set its own password at first sign-in, and the server refuses all other requests until it does. Delete `initial-password.txt` once the admin has signed in.
+An install upgraded from 1.8.6 or older that still has accounts on the old default passwords flags them the same way.
 
-| Role | Usernames | Password |
-|---|---|---|
-| Admin (1) | `admin` | `Admin@2026` |
-| Supervisors (2) | `sup1`, `sup2` | `Super@2026` |
-| Quality team (2) | `qa1`, `qa2` | `Quality@2026` |
-| Agents (30) | `agent01` … `agent30` | `Agent@2026` |
+## Configuration (`.env`)
+Copy `.env.example` to `.env` and fill it in. A value set there (or in the real environment) overrides the same setting on the Settings page:
+the data folder, the port, the telephony driver, the Asterisk ARI connection and the CRM API address. Secrets belong only in `.env`, never in Git.
+
+## Development
+```
+npm install        # dev tools only (ESLint); the server itself has no required dependencies
+npm test           # node --test: dialling safety rules, agent state machine, SIM pool, config
+npm run lint
+npm start          # Simulator mode, http://localhost:8080
+```
+GitHub Actions runs lint and tests on every push and pull request.
 
 ## What is included
 - **Predictive dialing** with adaptive pacing and an abandon-rate cap (default 3%), plus progressive, preview and inbound (ACD) campaigns.
@@ -54,7 +64,7 @@ Then open `http://<server-ip>:8080` from any PC on the network (use Chrome or Ed
 
 ## New in 1.8
 - **Preview mode** for Fresh Leads (15 s countdown) and a **Daily Dump – My Own Leads** campaign per agent: owner-only, not connected → back to the same agent every 2 hours (5 tries), fresh attempts every morning, optional morning auto-import from New-CRM.
-- **International calling for Team Leaders only** through SIMs marked 🌍 on the GSM page (daily limit per TL). Seven TL accounts (tl.<name> / Leader@2026) are created on first start.
+- **International calling for Team Leaders only** through SIMs marked 🌍 on the GSM page (daily limit per TL). Seven TL accounts (tl.<name>) are created on first start, with the initial password (see First sign-in).
 - **Fixes:** predictive over-dialling (abandons now held under the 3% cap with an automatic brake), no calls routed to agents whose browser is closed, auto-close of an abandoned wrap-up after 2 minutes offline, crash/restart recovery, stuck-lead sweeper, auto-answer toggle for inbound.
 - **Free by default:** WhatsApp Business API (WATI) and DLT SMS are optional and switched off; everything else is open source on your own server.
 - New guides: Troubleshooting Guide, Benefits & Productivity Playbook.

@@ -85,5 +85,6 @@ fi
 IP=$(hostname -I | awk '{print $1}')
 echo
 echo "  ✅ AK Dialer Pro is running:  http://$IP:$PORT"
-echo "     First sign-in: admin / Admin@2026  — change every default password before go-live."
+echo "     First sign-in: admin, with the initial password in $DATA_DIR/initial-password.txt"
+echo "     (or AKD_INITIAL_PASSWORD from .env). Every account must set its own password at first sign-in."
 echo "     Logs: journalctl -u akdialer -f      Data & backups: $DATA_DIR"

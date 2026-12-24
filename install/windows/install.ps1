@@ -26,4 +26,5 @@ $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut("$env:PUBLIC\
 $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.PrefixOrigin -ne "WellKnown" } | Select-Object -First 1).IPAddress
 Write-Host ""
 Write-Host "  AK Dialer Pro is running:  http://$ip`:8080   (shortcut added to the desktop)"
-Write-Host "  First sign-in: admin / Admin@2026 - change every default password before go-live."
+Write-Host "  First sign-in: admin, with the initial password in <data folder>\initial-password.txt (or AKD_INITIAL_PASSWORD from .env)."
+Write-Host "  Every account must set its own password at first sign-in."

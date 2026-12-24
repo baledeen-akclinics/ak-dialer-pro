@@ -74,7 +74,7 @@ function changePassword(forced) {
   modal(`<h2>${forced ? 'Set your own password' : 'Change password'}</h2>${forced ? '<p class="muted">Your administrator set a temporary password. Choose a new one to continue.</p>' : ''}
    <label class="f">Current password<input type="password" id="pw0"></label><label class="f" style="margin-top:8px">New password (8+ characters, letters and numbers)<input type="password" id="pw1"></label>
    <div class="ctl"><button class="btn pri" id="pwgo">Save</button>${forced ? '' : '<button class="btn" onclick="closeModal()">Cancel</button>'}<span id="pwerr" class="fl-bad"></span></div>`);
-  $('#pwgo').onclick = async () => { try { await api('/api/password', { body: { old: $('#pw0').value, new: $('#pw1').value } }); closeModal(); toast('Password changed'); ME.must_change = 0; } catch (e) { $('#pwerr').textContent = e.message; } };
+  $('#pwgo').onclick = async () => { try { await api('/api/password', { body: { old: $('#pw0').value, new: $('#pw1').value } }); closeModal(); toast('Password changed'); ME.must_change = 0; if (forced) location.reload(); } catch (e) { $('#pwerr').textContent = e.message; } };
 }
 const NAV = {
   agent: [['panel', 'Calling Panel'], ['mydata', 'My Data'], ['mymsgs', 'SMS & WhatsApp'], ['mycalls', 'My Calls'], ['myqa', 'My QA Feedback']],

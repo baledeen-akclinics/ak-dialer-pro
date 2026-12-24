@@ -1,5 +1,6 @@
 // AK Dialer Pro — database layer (built-in node:sqlite, no external dependencies)
 'use strict';
+const { envSetting } = require('./config');   // loads .env before anything reads process.env
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -71,7 +72,7 @@ function checkPassword(pw, stored) {
 const DEFAULT_SETTINGS = {
   company: 'AK Clinics', timezone: 'Asia/Kolkata',
   telephony_driver: 'simulator',             // simulator | asterisk
-  ari_url: 'http://127.0.0.1:8088', ari_user: 'akdialer', ari_pass: 'change-me', ari_app: 'akdialer', sip_trunk: 'trunk-provider', agent_endpoint_prefix: 'PJSIP/', dial_prefix: '0', recordings_dir: '/var/spool/asterisk/recording',
+  ari_url: 'http://127.0.0.1:8088', ari_user: 'akdialer', ari_pass: '', ari_app: 'akdialer', sip_trunk: 'trunk-provider', agent_endpoint_prefix: 'PJSIP/', dial_prefix: '0', recordings_dir: '/var/spool/asterisk/recording',
   sim_bots: '1',                             // simulated agents drive accounts nobody is logged into (demo / training)
   sim_inbound_per_min: '0.8', sim_answer_rate: '0.38', sim_machine_rate: '0.06',
   ignore_window_in_sim: '1',
@@ -95,23 +96,45 @@ const DEFAULT_SETTINGS = {
   ]),
 };
 for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)').run(k, v);
-function getSetting(k) { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : DEFAULT_SETTINGS[k]; }
+function getSetting(k) { const e = envSetting(k); if (e !== undefined) return e; const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : DEFAULT_SETTINGS[k]; }
 function setSetting(k, v) { db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)); }
+
+// ---------- initial password for accounts the dialer creates itself ----------
+// No password is written in the code. Accounts created on first start (and by upgrades) share one initial password:
+// AKD_INITIAL_PASSWORD from the environment, or a random one written to <data>/initial-password.txt for the admin.
+// Every such account must choose its own password at first sign-in.
+const INITIAL_PW_FILE = path.join(DATA_DIR, 'initial-password.txt');
+let _initial = null;
+function initialPasswordHash(usernames) {
+  if (!_initial) {
+    const fromEnv = process.env.AKD_INITIAL_PASSWORD;
+    if (fromEnv && fromEnv.length < 8) throw new Error('AKD_INITIAL_PASSWORD must have at least 8 characters');
+    const pw = fromEnv || crypto.randomBytes(8).toString('hex');
+    _initial = { hash: hashPassword(pw), fromEnv: !!fromEnv };
+    if (!fromEnv) {
+      fs.appendFileSync(INITIAL_PW_FILE, `Initial password: ${pw}\nThe accounts below must each set their own password at first sign-in. Delete this file once the admin has signed in.\n`, { mode: 0o600 });
+      console.log('  New accounts were created. Their initial password is in ' + INITIAL_PW_FILE);
+    }
+  }
+  if (!_initial.fromEnv && usernames && usernames.length) fs.appendFileSync(INITIAL_PW_FILE, `${new Date().toISOString()}  accounts: ${usernames.join(', ')}\n`);
+  return _initial.hash;
+}
 
 // ---------- first-run seed ----------
 const TEAMS = ['LDH-1 Manya', 'LDH-1 Sapna', 'LDH-2 Parminder', 'LDH-2 Hardeep', 'BLR Fateh', 'DEL Anita', 'DEL Muskan'];
 function seed() {
   const now = Date.now();
+  const pw = initialPasswordHash(['admin', 'sup1', 'sup2', 'qa1', 'qa2', 'agent01 … agent60']);
   const ins = db.prepare('INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,created_at) VALUES(?,?,?,?,?,?,?,?)');
-  ins.run('admin', 'System Administrator', 'admin', 'Management', '1000', hashPassword('Admin@2026'), 0, now);
-  ins.run('sup1', 'Supervisor 1', 'supervisor', 'Floor', '1001', hashPassword('Super@2026'), 0, now);
-  ins.run('sup2', 'Supervisor 2', 'supervisor', 'Floor', '1002', hashPassword('Super@2026'), 0, now);
-  ins.run('qa1', 'Quality Analyst 1', 'qa', 'Quality', '1003', hashPassword('Quality@2026'), 0, now);
-  ins.run('qa2', 'Quality Analyst 2', 'qa', 'Quality', '1004', hashPassword('Quality@2026'), 0, now);
+  ins.run('admin', 'System Administrator', 'admin', 'Management', '1000', pw, 1, now);
+  ins.run('sup1', 'Supervisor 1', 'supervisor', 'Floor', '1001', pw, 1, now);
+  ins.run('sup2', 'Supervisor 2', 'supervisor', 'Floor', '1002', pw, 1, now);
+  ins.run('qa1', 'Quality Analyst 1', 'qa', 'Quality', '1003', pw, 1, now);
+  ins.run('qa2', 'Quality Analyst 2', 'qa', 'Quality', '1004', pw, 1, now);
   const agentIds = [];
   for (let i = 1; i <= 60; i++) {   // 60 agent accounts (extensions 2001–2060), plus 7 Team Leaders created at upgrade
     const n = String(i).padStart(2, '0');
-    const r = ins.run('agent' + n, 'Agent ' + n, 'agent', TEAMS[(i - 1) % 7], String(2000 + i), hashPassword('Agent@2026'), 0, now);
+    const r = ins.run('agent' + n, 'Agent ' + n, 'agent', TEAMS[(i - 1) % 7], String(2000 + i), pw, 1, now);
     agentIds.push(Number(r.lastInsertRowid));
   }
   const camp = db.prepare(`INSERT INTO campaigns(name,type,status,ownership,max_ratio,target_abandon,ring_timeout,max_attempts,retry_minutes,start_time,end_time,caller_id,wrapup_sec,script,inbound_did,created_at)
@@ -145,4 +168,4 @@ if (fresh || !db.prepare('SELECT COUNT(*) n FROM users').get().n) seed();
 
 function audit(userId, action, detail) { db.prepare('INSERT INTO audit(user_id,action,detail,ts) VALUES(?,?,?,?)').run(userId || null, action, typeof detail === 'string' ? detail : JSON.stringify(detail || {}), Date.now()); }
 
-module.exports = { db, DATA_DIR, DB_FILE, hashPassword, checkPassword, getSetting, setSetting, audit, TEAMS };
+module.exports = { db, DATA_DIR, DB_FILE, hashPassword, checkPassword, initialPasswordHash, getSetting, setSetting, audit, TEAMS };

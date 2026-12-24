@@ -49,9 +49,11 @@ if (!hasCamp('Daily Dump – My Own Leads') && db.prepare("SELECT COUNT(*) n FRO
 if (!getSetting('upg_fresh_preview')) { db.prepare("UPDATE campaigns SET type='preview', preview_sec=15 WHERE name LIKE 'Fresh Leads%' AND type='predictive'").run(); setSetting('upg_fresh_preview', '1'); }
 // Team Leader accounts (one per team) if none exist yet
 if (!db.prepare('SELECT COUNT(*) n FROM users WHERE is_tl=1').get().n) {
-  const { hashPassword, TEAMS } = require('./db');
+  const { initialPasswordHash, TEAMS } = require('./db');
   const ins = db.prepare("INSERT OR IGNORE INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at,is_tl) VALUES(?,?,?,?,?,?,1,1,?,1)");
-  (TEAMS || []).forEach((team, i) => { const tl = String(team).split(' ').slice(1).join(' ') || 'TL ' + (i + 1); ins.run('tl.' + tl.toLowerCase().replace(/[^a-z0-9]/g, ''), tl + ' (TL)', 'agent', team, String(2101 + i), hashPassword('Leader@2026'), Date.now()); });
+  const tls = (TEAMS || []).map((team, i) => { const tl = String(team).split(' ').slice(1).join(' ') || 'TL ' + (i + 1); return { team, tl, i, username: 'tl.' + tl.toLowerCase().replace(/[^a-z0-9]/g, '') }; });
+  const pw = initialPasswordHash(tls.map(x => x.username));
+  tls.forEach(({ team, tl, i, username }) => ins.run(username, tl + ' (TL)', 'agent', team, String(2101 + i), pw, Date.now()));
   const camps = db.prepare("SELECT id FROM campaigns WHERE type<>'inbound'").all(); const ca = db.prepare('INSERT OR IGNORE INTO campaign_agents(campaign_id,user_id) VALUES(?,?)');
   db.prepare('SELECT id FROM users WHERE is_tl=1').all().forEach(u => camps.forEach(c => ca.run(c.id, u.id)));
 }
@@ -74,4 +76,18 @@ module.exports = { recover, autoImport };
 if (!getSetting('upg_dump_predictive')) { db.prepare("UPDATE campaigns SET type='predictive', max_ratio=MAX(max_ratio,2.5) WHERE name LIKE 'Daily Dump%' AND type='preview' AND ownership='strict'").run(); setSetting('upg_dump_predictive', '1'); }
 
 // a third supervisor (3 supervisors in all); must set their own password at first sign-in
-if (!db.prepare("SELECT id FROM users WHERE username='sup3'").get()) { try { db.prepare("INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at) VALUES('sup3','Supervisor 3','supervisor','Floor',?,?,1,1,?)").run(db.prepare("SELECT id FROM users WHERE extension='1005'").get() ? null : '1005', require('./db').hashPassword('Super@2026'), Date.now()); } catch (e) { console.error('[upgrade] sup3:', e.message); } }
+if (!db.prepare("SELECT id FROM users WHERE username='sup3'").get()) { try { db.prepare("INSERT INTO users(username,name,role,team,extension,pass_hash,must_change,active,created_at) VALUES('sup3','Supervisor 3','supervisor','Floor',?,?,1,1,?)").run(db.prepare("SELECT id FROM users WHERE extension='1005'").get() ? null : '1005', require('./db').initialPasswordHash(['sup3']), Date.now()); } catch (e) { console.error('[upgrade] sup3:', e.message); } }
+
+// ---- versions up to 1.8.6 created accounts with well-known default passwords (printed in the README);
+// any account still using one must choose its own password at its next sign-in. Runs once.
+if (!getSetting('upg_default_pw_check')) {
+  const { checkPassword } = require('./db');
+  const OLD = { admin: 'Admin@2026', supervisor: 'Super@2026', qa: 'Quality@2026', agent: 'Agent@2026' };
+  const flag = db.prepare('UPDATE users SET must_change=1 WHERE id=?'); let n = 0;
+  for (const u of db.prepare('SELECT id, role, is_tl, pass_hash FROM users WHERE must_change=0').all()) {
+    const old = u.is_tl ? 'Leader@2026' : OLD[u.role];
+    if (old && checkPassword(old, u.pass_hash)) { flag.run(u.id); n++; }
+  }
+  setSetting('upg_default_pw_check', '1');
+  if (n) { audit(null, 'default-passwords-flagged', { accounts: n }); console.log(`  Security: ${n} accounts still used a default password and must set their own at next sign-in`); }
+}
