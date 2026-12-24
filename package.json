@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server/index.js",
+    "preview": "node tools/preview/index.js",
     "test": "node --test \"test/*.test.js\"",
     "lint": "eslint .",
     "asterisk-config": "node install/asterisk/generate-config.js"

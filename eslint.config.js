@@ -8,11 +8,12 @@ module.exports = [
   { ignores: ['node_modules/**', 'data/**', 'install/windows/wa-counter/**'] },
   js.configs.recommended,
   {
-    files: ['server/**/*.js', 'install/**/*.js', 'test/**/*.js', 'eslint.config.js'],
+    files: ['server/**/*.js', 'install/**/*.js', 'test/**/*.js', 'tools/**/*.js', 'eslint.config.js'],
+    ignores: ['tools/preview/client.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'commonjs', globals: { ...globals.node } },
   },
   {
-    files: ['public/**/*.js'],
+    files: ['public/**/*.js', 'tools/preview/client.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'script', globals: { ...globals.browser } },
     // the panel's scripts share functions and state through globals across <script> tags,
     // and use [, x][1] as a fallback idiom

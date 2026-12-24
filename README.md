@@ -46,7 +46,10 @@ npm install        # dev tools only (ESLint); the server itself has no required 
 npm test           # node --test: dialling safety rules, agent state machine, SIM pool, config
 npm run lint
 npm start          # Simulator mode, http://localhost:8080
+npm run preview    # look at the screens without signing in: sample data, role switcher, http://localhost:8090
 ```
+The preview uses a temporary database of invented patients, answers only this computer, and never touches your data, the CRM or a phone line. It also shows the Module 2 screens (`public/calling.js`) that are not connected to the server yet.
+
 GitHub Actions runs lint and tests on every push and pull request.
 
 ## What is included
