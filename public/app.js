@@ -121,6 +121,19 @@ async function loadGrades() {
     NO_FU.length = 0; NO_FU.push(...list.filter(s => s.is_lost).map(s => s.id));
   } catch (e) { toast('⚠ CRM grades: ' + e.message + ' — using the built-in list', 6000); }
 }
+// CRM GET /procedure-categories (through /api/crm/procedure-categories): the CRM's list becomes the wrap-up
+// procedure dropdown (PCAT_PICK). PCAT keeps every name by id, so a lead's category outside the CRM's list still
+// shows and stays selectable. On failure the built-in list is the dropdown.
+let PCAT_PICK = null;
+async function loadProcedures() {
+  try {
+    const list = (await api('/api/crm/procedure-categories', { crm: true })).data.procedure_categories;
+    PCAT_PICK = {}; for (const c of list) PCAT_PICK[c.id] = c.name;
+  } catch (e) { toast('⚠ CRM procedures: ' + e.message + ' — using the built-in list', 6000); }
+}
+// a lead's procedure name → its id, by the CRM's name or the built-in one ("Anti-aging Treatment" / "Anti-ageing Treatments")
+const procId = name => { const n = String(name || '').trim().toLowerCase(); if (!n) return ''; const hit = [...Object.entries(PCAT_PICK || {}), ...Object.entries(PCAT)].find(([, v]) => v.toLowerCase() === n); return hit ? hit[0] : ''; };
+const procOpts = selId => { const o = Object.assign({}, PCAT_PICK || PCAT); if (selId && !o[selId]) o[selId] = PCAT[selId] || 'Category ' + selId; return o; };
 // CRM GET /auth/me (through /api/crm/me): does the CRM still accept this user's token? Never blocks the home screen.
 async function checkCrm() {
   const dot = $('#crmDot');
@@ -152,6 +165,7 @@ async function boot() {
     <footer class="foot">${new Date().getFullYear()} © <b>AK Clinics</b> · AK Dialer Pro ${esc(CFG.version)} · Calls are recorded for quality and training${isCaller(ME) && CFG.activity && CFG.activity.enabled ? ' · PC activity (app and website time) is tracked as per company policy <span id="actBadge"></span>' : ''}</footer></div>`;
   if (ME.must_change) changePassword(true);
   if (ME.auth_source === 'crm' && CFG.crmLinked) { checkCrm(); loadGrades(); }
+  if (isCaller(ME)) loadProcedures();   // public in the CRM: no CRM sign-in needed
   if (CFG.waKey) { document.documentElement.dataset.akdWaKey = CFG.waKey; document.documentElement.dataset.akdWaUser = ME.name; document.documentElement.dataset.akdWaServer = location.origin; } else { delete document.documentElement.dataset.akdWaKey; }
   if (ME.role !== 'agent') { USERS = await api('/api/people').catch(() => []); }
   ES = new EventSource('/api/stream'); ES.addEventListener('signedout', () => showLogin('You have been signed out. Please sign in again.')); ES.onmessage = e => { SNAP = JSON.parse(e.data); live(); const b = $('#bellN'); if (b && SNAP.alerts) { const n = SNAP.alerts.filter(a => Date.now() - a.ts < 900000).length; b.style.display = n ? '' : 'none'; b.textContent = n > 99 ? '99+' : n; } if (SNAP.msgUnread !== undefined) { const nb = document.querySelector('#nav a[data-r="mymsgs"]'); if (nb) { let x = nb.querySelector('.nb'); if (!x) { x = document.createElement('b'); x.className = 'nb'; nb.appendChild(x); } x.textContent = SNAP.msgUnread; x.style.display = SNAP.msgUnread ? '' : 'none'; } } };
@@ -248,7 +262,7 @@ function crmFormHtml() {
    <div class="flex" style="margin:8px 0;flex-wrap:wrap;gap:6px"><span class="muted">Quick:</span><button type="button" class="btn sm" data-fu="2">+2 hours</button><button type="button" class="btn sm" data-fu="t">Tomorrow 11:00</button><button type="button" class="btn sm" data-fu="3d">+3 days</button><button type="button" class="btn sm" data-fu="7d">+1 week</button><button type="button" class="btn sm" data-fu="x">No follow-up (lost)</button>
    <label class="chk" style="margin-left:auto"><input type="checkbox" name="callbackPersonal"> Personal callback (only I get this lead)</label></div>
    <label class="f">Comment * <span class="muted">→ saved to New-CRM lead_call_logs.description</span><textarea name="comment" rows="3" placeholder="What did the patient say? What is the next step?"></textarea></label>
-   <div class="row" style="margin-top:8px"><label class="f">Procedure<select name="pc">${opt(PCAT, '', '–')}</select></label><label class="f">Potential<select name="pot">${opt({ high: 'High', medium: 'Medium', low: 'Low' }, '', '–')}</select></label>
+   <div class="row" style="margin-top:8px"><label class="f">Procedure<select name="pc">${opt(procOpts(), '', '–')}</select></label><label class="f">Potential<select name="pot">${opt({ high: 'High', medium: 'Medium', low: 'Low' }, '', '–')}</select></label>
    <label class="f">Cost given<select name="cost">${opt(COSTS, '', '–')}</select></label><label class="f">Tentative procedure date<select name="tpd">${opt(TPD, '', '–')}</select></label>
    <label class="f">Expected budget ₹<input type="number" name="budget" style="width:110px"></label><label class="f">KD consult<select name="kd">${opt({ yes: 'Yes', no: 'No' }, '', '–')}</select></label>
    <label class="chk" style="align-self:end"><input type="checkbox" name="dnc"> Customer asked not to be called (DNC)</label></div>
@@ -264,7 +278,7 @@ function bindCrmForm() {
 }
 function fillCrmForm(c, L) {
   const f = $('#cf'); f.reset(); DRAFT = { callId: c.id };
-  if (L) { f.statusId.value = L.grade || ''; const pc = Object.entries(PCAT).find(([, v]) => v === L.procedure); if (pc) f.pc.value = pc[0]; }
+  if (L) { f.statusId.value = L.grade || ''; const pc = procId(L.procedure); if (pc) { if (![...f.pc.options].some(o => o.value === pc)) f.pc.add(new Option(procOpts(pc)[pc], pc)); f.pc.value = pc; } }
   const t = new Date(now() + 86400000); f.fud.value = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; f.fut.value = '11:00'; $('#cfErr').textContent = '';
 }
 async function saveCrm(endFirst) {

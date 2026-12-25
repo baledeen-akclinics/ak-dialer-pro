@@ -131,10 +131,10 @@ setInterval(deskTick, 250);
 
 function wrapForm(l) {
   const times = {}; for (let m = 600; m <= 1140; m += 30) { const k = pad(Math.floor(m / 60)) + ':' + pad(m % 60); times[k] = k; }
-  const t = new Date(now() + 86400000), day = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`, pc = Object.entries(PCAT).find(([, v]) => v === l.procedure);
+  const t = new Date(now() + 86400000), day = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`, pc = procId(l.procedure);
   return `<h3>Wrap-up <span class="sub" id="wfHint"></span></h3><form id="wf" autocomplete="off" novalidate>
    ${l.name || l.id && l.name === undefined ? '' : '<div class="row"><label class="f grow">Patient name *<input name="newName" type="text"></label></div>'}
-   <div class="row"><label class="f grow">Grade after this call *<select name="grade">${opt(LSTAT, l.grade || '', 'Choose a grade')}</select></label><label class="f grow">Procedure<select name="pc">${opt(PCAT, pc ? pc[0] : '', 'Not discussed')}</select></label></div>
+   <div class="row"><label class="f grow">Grade after this call *<select name="grade">${opt(LSTAT, l.grade || '', 'Choose a grade')}</select></label><label class="f grow">Procedure<select name="pc">${opt(procOpts(pc), pc, 'Not discussed')}</select></label></div>
    <label class="f gap">What was discussed? *<textarea name="note" rows="3" placeholder="What the patient said, and the next step"></textarea></label>
    <div class="row gap" id="wfFu"><label class="f">Next follow-up *<input type="date" name="day" value="${day}" min="${day.slice(0, 8)}01"></label><label class="f">Time *<select name="time">${opt(times, '11:00')}</select></label><div class="qk">${[['Tomorrow', 1], ['3 days', 3], ['1 week', 7]].map(([n, k]) => `<button type="button" class="btn sm" data-d="${k}">${n}</button>`).join('')}</div></div>
    <div class="note gap" id="wfLost" hidden>Lost leads need no follow-up. <label class="chk"><input type="checkbox" name="dnc"> The patient asked not to be called again</label></div>

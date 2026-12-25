@@ -86,10 +86,11 @@ function crmMessage(r) {
   if (r.status >= 500) return [502, 'The CRM had a problem — try again in a minute'];
   return [502, (b && b.message) || 'The CRM did not answer as expected'];   // e.g. 200 with status:false, or no JSON
 }
+// opts.public: an endpoint the CRM serves without sign-in (no token sent, so no refresh either)
 async function crmCall(userId, method, path, opts = {}) {
-  let token = await crmToken(userId), t = Date.now();
+  let token = opts.public ? null : await crmToken(userId), t = Date.now();
   let r = await crmRequest(method, path, Object.assign({}, opts, { token }));
-  if (r.status === 401) {   // token revoked or expired early: refresh once and try again
+  if (r.status === 401 && token) {   // token revoked or expired early: refresh once and try again
     record(userId, method, path, 401, Date.now() - t, 'token refused, refreshing');
     const row = tokenRow(userId); if (!row) throw new HttpError(401, 'Sign in again to keep using the CRM');
     if (!refreshing.has(userId)) refreshing.set(userId, refresh(userId, row).finally(() => refreshing.delete(userId)));

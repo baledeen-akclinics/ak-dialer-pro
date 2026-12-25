@@ -25,4 +25,19 @@ async function leadStatuses(userId) {
 function lostIds() { const c = cache.get(STATUSES); return c ? c.body.data.lead_statuses.filter(s => s.is_lost).map(s => s.id) : null; }
 function knownStatus(id) { const c = cache.get(STATUSES); return !c || c.body.data.lead_statuses.some(s => s.id === id); }
 
-module.exports = { leadStatuses, lostIds, knownStatus, _cache: cache };
+// GET /procedure-categories → { status, code, message, data: { procedure_categories: [{ id, name }] } }
+// Public in the CRM (no sign-in) and limited to 20 calls a minute per IP — every agent shares the server's IP,
+// so the 10-minute copy here is what keeps the dialer under that limit.
+const PROCS = '/procedure-categories';
+async function procedureCategories(userId) {
+  const hit = fresh(PROCS); if (hit) return hit;
+  const body = await auth.crmCall(userId, 'GET', PROCS, { public: true });
+  const list = body && body.data && body.data.procedure_categories;
+  if (!Array.isArray(list) || !list.length || !list.every(c => Number.isInteger(c.id) && typeof c.name === 'string')) {
+    const e = new HttpError(502, 'The CRM sent the procedure categories in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  cache.set(PROCS, { at: Date.now(), body });
+  return body;
+}
+
+module.exports = { leadStatuses, lostIds, knownStatus, procedureCategories, _cache: cache };

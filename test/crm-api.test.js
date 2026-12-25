@@ -13,9 +13,10 @@ const STATUSES = [
   { id: 13, name: 'Lost Lead: Wrong Enquiry', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
   { id: 18, name: 'Language Barrier: (Telugu)', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
 ];
-const crm = { calls: [], statuses: 'ok' };
+const crm = { calls: [], statuses: 'ok', procs: 'ok', auth: {} };
+const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Treatment' }];
 const server = http.createServer(async (req, res) => {
-  for await (const c of req) void c; crm.calls.push(req.url);   // read the body, not needed here
+  for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
   if (req.url === '/auth/login') return out(200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { id: 701, name: 'Desk Agent', email: 'desk@example.com', is_active: true, roles: ['Telecaller'] } });
   if (req.url === '/leads/lead-statuses') {
@@ -23,6 +24,7 @@ const server = http.createServer(async (req, res) => {
     if (crm.statuses !== 'ok') return out(+crm.statuses);
     return out(200, { lead_statuses: STATUSES }, 'Lead statuses retrieved successfully.');
   }
+  if (req.url === '/procedure-categories') return crm.procs === 'ok' ? out(200, { procedure_categories: PROCS }, 'Procedure categories retrieved successfully.') : out(+crm.procs);
   out(404);
 });
 let userId;
@@ -50,4 +52,14 @@ test('lead statuses: a CRM failure or an unknown shape is a plain error with the
   }
   crm.statuses = 'ok';
   assert.ok(db.prepare("SELECT COUNT(*) n FROM crm_api_log WHERE path='/leads/lead-statuses' AND status=429").get().n >= 1);
+});
+
+test('procedure categories: public (no token sent), the answer as it came, kept 10 minutes; a 429 is a plain message', async () => {
+  crmApi._cache.clear(); crm.calls.length = 0;
+  const r = await crmApi.procedureCategories(userId); assert.deepEqual(r.data.procedure_categories, PROCS);
+  assert.equal(crm.auth['/procedure-categories'], null);
+  await crmApi.procedureCategories(userId); assert.equal(crm.calls.filter(c => c === '/procedure-categories').length, 1);
+  crmApi._cache.clear(); crm.procs = '429';
+  await assert.rejects(crmApi.procedureCategories(userId), e => e.code === 429 && /wait a minute/.test(e.message) && !!e.crm);
+  crm.procs = 'ok';
 });
