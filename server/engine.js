@@ -328,6 +328,7 @@ class Engine extends EventEmitter {
     num = num.replace(/[^\d+]/g, '').replace(/^\+/, '').replace(/^00/, '');
     if (!/^\d{8,15}$/.test(num)) throw new Error('Enter the full number with country code, e.g. +971 50 123 4567');
     if (num.startsWith('91') && num.length === 12) throw new Error('This is an Indian number — use the normal Dial box');
+    const tooLong = crmApi.intlProblem(num); if (tooLong) throw new Error(tooLong);   // the CRM's phone length for that country
     if (q.dncHas.get(num.slice(-10))) throw new Error('Number is on the Do-Not-Call list');
     const cap = +getSetting('intl_daily_cap') || 30; const t0 = (() => { const tz = 5.5 * 3600000; const d = new Date(now() + tz); d.setUTCHours(0, 0, 0, 0); return d.getTime() - tz; })();
     const used = db.prepare("SELECT COUNT(*) n FROM calls WHERE user_id=? AND start>=? AND extra LIKE '%\"mode\":\"intl\"%'").get(userId, t0).n;

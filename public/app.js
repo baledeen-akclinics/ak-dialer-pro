@@ -134,6 +134,19 @@ async function loadProcedures() {
 // a lead's procedure name → its id, by the CRM's name or the built-in one ("Anti-aging Treatment" / "Anti-ageing Treatments")
 const procId = name => { const n = String(name || '').trim().toLowerCase(); if (!n) return ''; const hit = [...Object.entries(PCAT_PICK || {}), ...Object.entries(PCAT)].find(([, v]) => v.toLowerCase() === n); return hit ? hit[0] : ''; };
 const procOpts = selId => { const o = Object.assign({}, PCAT_PICK || PCAT); if (selId && !o[selId]) o[selId] = PCAT[selId] || 'Category ' + selId; return o; };
+// CRM GET /countries (through /api/crm/countries): the international call box offers the CRM's countries (India left
+// out: it has its own Dial box) and limits the number to that country's longest length. On failure the built-in list stays.
+const INTL_MAX = {};   // dial code → most digits after it, from the CRM
+async function loadCountries() {
+  try {
+    const list = (await api('/api/crm/countries', { crm: true })).data.countries;
+    const cc = list.map(c => [String(c.country_code).replace(/\D/g, ''), c.name, c.max_phone_length]).filter(([c]) => c && c !== '91');
+    INTL_CC.length = 0; INTL_CC.push(...cc.map(([c, n]) => [c, n])); for (const [c, , m] of cc) INTL_MAX[c] = Math.max(INTL_MAX[c] || 0, m);
+    const sel = $('#intlCc'); if (sel) { const was = sel.value; sel.innerHTML = intlOptions(); if (INTL_MAX[was]) sel.value = was; intlLimit(); }
+  } catch (e) { toast('⚠ CRM countries: ' + e.message + ' — using the built-in list', 6000); }
+}
+const intlOptions = () => INTL_CC.map(([c, n]) => `<option value="${esc(c)}">${esc(n)} +${esc(c)}</option>`).join('');
+window.intlLimit = () => { const s = $('#intlCc'), i = $('#intlNum'); if (!s || !i) return; const m = INTL_MAX[s.value]; if (m) { i.maxLength = m; i.placeholder = `number without country code (up to ${m} digits)`; } else { i.removeAttribute('maxlength'); i.placeholder = 'number without country code'; } };
 // CRM GET /auth/me (through /api/crm/me): does the CRM still accept this user's token? Never blocks the home screen.
 async function checkCrm() {
   const dot = $('#crmDot');
@@ -166,6 +179,7 @@ async function boot() {
   if (ME.must_change) changePassword(true);
   if (ME.auth_source === 'crm' && CFG.crmLinked) { checkCrm(); loadGrades(); }
   if (isCaller(ME)) loadProcedures();   // public in the CRM: no CRM sign-in needed
+  if (can('call.intl')) loadCountries();
   if (CFG.waKey) { document.documentElement.dataset.akdWaKey = CFG.waKey; document.documentElement.dataset.akdWaUser = ME.name; document.documentElement.dataset.akdWaServer = location.origin; } else { delete document.documentElement.dataset.akdWaKey; }
   if (ME.role !== 'agent') { USERS = await api('/api/people').catch(() => []); }
   ES = new EventSource('/api/stream'); ES.addEventListener('signedout', () => showLogin('You have been signed out. Please sign in again.')); ES.onmessage = e => { SNAP = JSON.parse(e.data); live(); const b = $('#bellN'); if (b && SNAP.alerts) { const n = SNAP.alerts.filter(a => Date.now() - a.ts < 900000).length; b.style.display = n ? '' : 'none'; b.textContent = n > 99 ? '99+' : n; } if (SNAP.msgUnread !== undefined) { const nb = document.querySelector('#nav a[data-r="mymsgs"]'); if (nb) { let x = nb.querySelector('.nb'); if (!x) { x = document.createElement('b'); x.className = 'nb'; nb.appendChild(x); } x.textContent = SNAP.msgUnread; x.style.display = SNAP.msgUnread ? '' : 'none'; } } };
@@ -200,7 +214,7 @@ VIEWS.panel = () => {
     <div><div class="card"><h3>My day <span class="sub">today</span><span class="r"><button class="btn sm" onclick="loadMyStats()">↻</button></span></h3><div class="kpis" style="grid-template-columns:repeat(3,1fr);margin:0" id="pStats"></div><div id="pTl" style="margin-top:10px"></div></div>
     <div class="card" style="margin-top:12px" id="pNotes" hidden></div>
     <div class="card" style="margin-top:12px"><h3>Manual dial <span class="sub">checked against DNC and your data</span><span class="r"><label class="chk" style="font-size:12px" title="Inbound calls connect without pressing Answer"><input type="checkbox" onchange="act('/api/agent/auto-answer',{on:this.checked}).then(()=>toast(this.checked?'Auto-answer on for inbound calls':'Auto-answer off'))"> Auto-answer inbound</label></span></h3><div class="flex"><input type="text" id="mdNum" placeholder="10-digit mobile" maxlength="12" style="flex:1;font-family:var(--mono);font-size:15px"><button class="btn good" onclick="manualDial()">📞 Dial</button></div></div>
-    ${can('call.intl') ? `<div class="card" style="margin-top:12px" id="intlCard"><h3>🌍 International call <span class="sub">managers only · <span id="intlFree">${CFG.intl ? CFG.intl.free + ' of ' + CFG.intl.total + ' international SIMs free' : ''}</span></span><span class="r"><a class="btn sm" href="#mydata" onclick="MYF='intl'">International patients →</a></span></h3><div class="flex"><select id="intlCc" style="width:150px">${INTL_CC.map(([c, n]) => `<option value="${c}">${n} +${c}</option>`).join('')}</select><input type="text" id="intlNum" placeholder="number without country code" style="flex:1;font-family:var(--mono);font-size:15px"><button class="btn good" onclick="intlDial()">📞 Call</button></div><div class="muted" style="font-size:12px;margin-top:6px">Goes out only through the international SIMs. Calls are recorded and logged like any call.</div></div>` : ''}
+    ${can('call.intl') ? `<div class="card" style="margin-top:12px" id="intlCard"><h3>🌍 International call <span class="sub">managers only · <span id="intlFree">${CFG.intl ? CFG.intl.free + ' of ' + CFG.intl.total + ' international SIMs free' : ''}</span></span><span class="r"><a class="btn sm" href="#mydata" onclick="MYF='intl'">International patients →</a></span></h3><div class="flex"><select id="intlCc" style="width:150px" onchange="intlLimit()">${intlOptions()}</select><input type="text" id="intlNum" onfocus="intlLimit()" placeholder="number without country code" style="flex:1;font-family:var(--mono);font-size:15px"><button class="btn good" onclick="intlDial()">📞 Call</button></div><div class="muted" style="font-size:12px;margin-top:6px">Goes out only through the international SIMs. Calls are recorded and logged like any call.</div></div>` : ''}
     ${CFG.waTarget !== 'desktop' ? `<div class="card" style="margin-top:12px"><h3>🟢 My WhatsApp <span class="sub">${CFG.waNumber ? 'company number ending ' + esc(CFG.waNumber.slice(-4)) : 'ask admin to add your number'}</span><span class="r"><button class="btn sm wa" onclick="waDock()">Open beside dialer</button></span></h3><div class="wadock"><ol><li>Press <b>Open beside dialer</b> — WhatsApp Web opens on the right of your screen.</li><li>First time only: on your company phone open WhatsApp Business → <b>Linked devices</b> → <b>Link a device</b> and scan the QR code.</li><li>Keep it open all day. Every 📞 and 💬 in the dialer opens that customer’s chat there; calls ring from the WhatsApp window.</li></ol></div></div>` : ''}
     <div class="card" style="margin-top:12px"><h3>My follow-ups due <span class="sub" id="pDueN"></span><span class="r"><a class="btn sm" href="#mydata">All my data →</a></span></h3><div id="pDue" style="max-height:330px;overflow:auto"></div></div></div></div>`;
   bindCrmForm(); PCKEY = ''; LIVE.panel(); loadMyStats(); loadDue();

@@ -40,4 +40,30 @@ async function procedureCategories(userId) {
   return body;
 }
 
-module.exports = { leadStatuses, lostIds, knownStatus, procedureCategories, _cache: cache };
+// GET /countries → { status, code, message, data: { countries: [{ name, country_code: "+971", max_phone_length: 9 }] } }
+// Public in the CRM, 20 calls a minute per IP: kept 10 minutes, like the procedures.
+const COUNTRIES = '/countries';
+async function countries(userId) {
+  const hit = fresh(COUNTRIES); if (hit) return hit;
+  const body = await auth.crmCall(userId, 'GET', COUNTRIES, { public: true });
+  const list = body && body.data && body.data.countries;
+  if (!Array.isArray(list) || !list.length || !list.every(c => typeof c.name === 'string' && /^\+?\d{1,4}$/.test(String(c.country_code)) && Number.isInteger(c.max_phone_length))) {
+    const e = new HttpError(502, 'The CRM sent the country list in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  cache.set(COUNTRIES, { at: Date.now(), body });
+  return body;
+}
+// An international number (digits only, country code first) checked against the last country list fetched, however
+// old: the country is the longest matching code (+971 before +97), and the digits after it must fit its maximum.
+// → a message for the person dialling, or null when it fits, the code is not in the list, or no list was fetched yet.
+function intlProblem(num) {
+  const c = cache.get(COUNTRIES); if (!c) return null;
+  const d = String(num || '').replace(/\D/g, '');
+  const hit = c.body.data.countries.map(x => Object.assign({}, x, { cc: String(x.country_code).replace(/\D/g, '') }))
+    .filter(x => d.startsWith(x.cc)).sort((a, b) => b.cc.length - a.cc.length)[0];
+  if (!hit) return null;
+  const rest = d.length - hit.cc.length;
+  return rest > hit.max_phone_length ? `${hit.name} numbers have at most ${hit.max_phone_length} digits after +${hit.cc} — this one has ${rest}` : null;
+}
+
+module.exports = { leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };

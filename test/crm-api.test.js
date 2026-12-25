@@ -13,7 +13,8 @@ const STATUSES = [
   { id: 13, name: 'Lost Lead: Wrong Enquiry', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
   { id: 18, name: 'Language Barrier: (Telugu)', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
 ];
-const crm = { calls: [], statuses: 'ok', procs: 'ok', auth: {} };
+const crm = { calls: [], statuses: 'ok', procs: 'ok', countries: 'ok', auth: {} };
+const COUNTRIES = [{ name: 'United Arab Emirates (UAE)', country_code: '+971', max_phone_length: 9 }, { name: 'Qatar', country_code: '+974', max_phone_length: 8 }, { name: 'United States', country_code: '+1', max_phone_length: 10 }];
 const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Treatment' }];
 const server = http.createServer(async (req, res) => {
   for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
@@ -25,6 +26,7 @@ const server = http.createServer(async (req, res) => {
     return out(200, { lead_statuses: STATUSES }, 'Lead statuses retrieved successfully.');
   }
   if (req.url === '/procedure-categories') return crm.procs === 'ok' ? out(200, { procedure_categories: PROCS }, 'Procedure categories retrieved successfully.') : out(+crm.procs);
+  if (req.url === '/countries') return crm.countries === 'ok' ? out(200, { countries: COUNTRIES }, 'Countries retrieved successfully.') : out(+crm.countries);
   out(404);
 });
 let userId;
@@ -62,4 +64,18 @@ test('procedure categories: public (no token sent), the answer as it came, kept 
   crmApi._cache.clear(); crm.procs = '429';
   await assert.rejects(crmApi.procedureCategories(userId), e => e.code === 429 && /wait a minute/.test(e.message) && !!e.crm);
   crm.procs = 'ok';
+});
+
+test('countries: public, kept 10 minutes; an international number must fit its country\'s length', async () => {
+  crmApi._cache.clear(); crm.calls.length = 0;
+  assert.equal(crmApi.intlProblem('971501234567890'), null);   // no list yet: no CRM rule
+  const r = await crmApi.countries(userId); assert.deepEqual(r.data.countries, COUNTRIES); assert.equal(crm.auth['/countries'], null);
+  await crmApi.countries(userId); assert.equal(crm.calls.filter(c => c === '/countries').length, 1);
+  assert.equal(crmApi.intlProblem('971501234567'), null);                         // UAE: 9 digits after +971
+  assert.match(crmApi.intlProblem('9715012345678'), /United Arab Emirates.*at most 9.*has 10/);
+  assert.match(crmApi.intlProblem('974551234567'), /Qatar.*at most 8.*has 9/);         // +974, not +97
+  assert.equal(crmApi.intlProblem('12025550123'), null);                          // +1, 10 digits
+  assert.equal(crmApi.intlProblem('8801712345678999'), null);                     // a code the CRM does not list: not blocked
+  crmApi._cache.delete('/countries'); crm.countries = '500';
+  await assert.rejects(crmApi.countries(userId), e => e.code === 502 && !!e.crm); crm.countries = 'ok';
 });
