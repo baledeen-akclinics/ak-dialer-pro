@@ -1,22 +1,30 @@
 // Simulated telephony — lets the whole system run end to end with no phone lines (demo, training, load testing).
 'use strict';
 const { getSetting } = require('../db');
+const causes = require('./causes');
 class SimulatorDriver {
   constructor() { this.name = 'simulator'; this.timers = new Map(); this.nextInbound = Date.now() + 5000; this.map = new Map(); }
   attach(engine) { this.e = engine; }
   status() { return { driver: 'simulator', connected: true, note: 'No real calls are placed. Switch to Asterisk in Settings for live telephony.' }; }
   t(id, ms, fn) { const k = id + ':' + (this.seq = (this.seq || 0) + 1); const h = setTimeout(() => { this.timers.delete(k); fn(); }, ms); this.timers.set(k, h); }
-  originate({ callId, timeout, endpoint }) {
-    const ans = +getSetting('sim_answer_rate') || 0.38, mach = +getSetting('sim_machine_rate') || 0.06;
+  // agent first: the softphone "answers", then the patient is dialled. An extension listed in sim_softphone_off never answers (test hook).
+  originateAgentFirst(o, agent) {
+    const off = String(getSetting('sim_softphone_off') || '').split(',').map(s => s.trim()).filter(Boolean).includes(String(agent.extension));
+    if (off) { this.t(o.callId, (+getSetting('agent_leg_timeout_sec') || 15) * 1000, () => this.e.onAgentLeg(o.callId, false)); return; }
+    this.t(o.callId, 700 + Math.random() * 800, () => { this.e.onAgentLeg(o.callId, true); this.originate(Object.assign({ person: true }, o)); });
+  }
+  originate({ callId, timeout, endpoint, person }) {
+    const ans = +getSetting('sim_answer_rate') || 0.38, mach = person ? 0 : +getSetting('sim_machine_rate') || 0.06; const fail = code => { const f = causes.unanswered(code); this.e.onFailed(callId, f.result, f); };
     // simulate one weak SIM per gateway (no signal / barred) so the auto-block can be seen working
-    if (endpoint && /-p(07|19)$/.test(endpoint) && Math.random() < 0.6) { this.t(callId, 1500, () => this.e.onFailed(callId, 'congestion')); return; }
+    if (endpoint && /-p(07|19)$/.test(endpoint) && Math.random() < 0.6) { this.t(callId, 1500, () => fail(34)); return; }
     this.t(callId, 800 + Math.random() * 1500, () => this.e.onRinging(callId));
     const r = Math.random();
     if (r < ans) { const ms = 4000 + Math.random() * 14000; this.t(callId, ms, () => this.e.onAnswered(callId, { machine: false })); }
     else if (r < ans + mach) this.t(callId, 6000 + Math.random() * 8000, () => this.e.onAnswered(callId, { machine: true }));
-    else if (r < ans + mach + 0.14) this.t(callId, 3000 + Math.random() * 5000, () => this.e.onFailed(callId, 'busy'));
-    else if (r < ans + mach + 0.2) this.t(callId, 1500 + Math.random() * 2000, () => this.e.onFailed(callId, 'invalid'));
-    else this.t(callId, (timeout || 28) * 1000, () => this.e.onFailed(callId, 'no_answer'));
+    else if (r < ans + mach + 0.14) this.t(callId, 3000 + Math.random() * 5000, () => fail(17));
+    else if (r < ans + mach + 0.2) this.t(callId, 1500 + Math.random() * 2000, () => fail(1));
+    else if (r < ans + mach + 0.28) this.t(callId, 5000 + Math.random() * 9000, () => fail(21));
+    else this.t(callId, (timeout || 28) * 1000, () => fail(Math.random() < 0.3 ? 20 : 19));
   }
   bridge(callId, agent, opts = {}) {
     // a real customer may hang up first; bots end their own calls, humans get a generous window
@@ -26,6 +34,7 @@ class SimulatorDriver {
   hangup(callId) { for (const [k, h] of this.timers) if (k.startsWith(callId + ':')) { clearTimeout(h); this.timers.delete(k); } }
   hold() {}
   monitor(callId, supervisor, mode) { return { ok: true, simulated: true, mode }; }
+  unmonitor() {}
   // IVR: the simulated caller presses a menu key after 3–8 s (1 in 6 presses nothing and goes to the menu's own queue)
   ivr(callId, o) { const d = o.digits || []; this.t(callId, (3 + Math.random() * 5) * 1000, () => this.e.onIvr(callId, d.length && Math.random() > 0.17 ? d[Math.floor(Math.random() * d.length)] : null)); }
   // GSM gateway registration: every port online, except gateways/ports listed in Settings → sim_gsm_offline (test hook)

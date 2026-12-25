@@ -36,6 +36,8 @@ function makeEngine() {
   db.exec("UPDATE campaigns SET status='paused'");
   setSetting('sim_bots', '0');
   setSetting('ignore_window_in_sim', '0');
+  // open all day, every day: a test must give the same result at any hour
+  for (const [k, v] of Object.entries({ calling_days: '1,2,3,4,5,6,7', calling_start: '00:00', calling_end: '24:00', followup_min: '00:00', followup_max: '23:59' })) setSetting(k, v);
   const engine = new Engine(); const driver = new StubDriver(); engine.setDriver(driver);
   return { engine, driver };
 }

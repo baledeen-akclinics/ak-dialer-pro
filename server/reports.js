@@ -89,7 +89,7 @@ function campaigns(q) {
   const rows = db.prepare('SELECT * FROM campaigns ORDER BY id').all().map(c => {
     const r = db.prepare(`SELECT COUNT(*) attempts, SUM(direction='out') outAtt, SUM(direction='in' AND result<>'missed') inOffered,
       SUM(result='connected' AND direction='out') outConn, SUM(result='connected' AND direction='in') inAns, SUM(result='abandoned' AND direction='out') abandoned, SUM(result='abandoned' AND direction='in') inAband,
-      SUM(result='machine') machine, SUM(result='no_answer') noans, SUM(result='busy') busy, SUM(result IN ('invalid','congestion')) invalid,
+      SUM(result='machine') machine, SUM(result='no_answer') noans, SUM(result='busy') busy, SUM(result IN ('invalid_number','network_failure')) invalid,
       AVG(CASE WHEN result='connected' THEN talk_sec END) att, AVG(CASE WHEN result='connected' THEN talk_sec+hold_sec+acw_sec END) aht, AVG(CASE WHEN direction='in' AND connect IS NOT NULL THEN queue_sec END) asa,
       SUM(direction='in' AND connect IS NOT NULL AND queue_sec<=30) sl,
       SUM(status_id=6) appts, SUM(status_id=10) tokens FROM calls WHERE campaign_id=? AND start>=? AND start<?${q.scope ? ` AND (user_id IS NULL OR user_id IN (${q.scope.map(Number).join(',') || 0}))` : ''}`).get(c.id, from, to);   // calls that never reached an agent count for everyone (abandon rate)

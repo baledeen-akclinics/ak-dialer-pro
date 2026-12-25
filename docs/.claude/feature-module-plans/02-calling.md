@@ -409,7 +409,10 @@ calls without a lead (missed/unknown) · G-10 enum values · G-11 recording refe
 account fallback for CRM writes.
 
 ## 18. Progress
-**2026-12-24: screens first, on sample data.** `npm run preview` (`tools/preview/`) shows every screen for every role without sign-in, for review before the server work.
-- **Built (UI):** Dashboard per role (added on request; not in the sections above), Calling Desk (§5, §7.3, §11), Missed Calls and unfinished wrap-ups (§8, §11), Live Calls with Listen / Whisper / Join / Leave (§10), Calls with step-by-step trace (§6.3), CRM Sync (§12), Recording Uploads (§9). Code: `public/calling.js`, `public/calling.css`.
-- **Sample only:** `tools/preview/mock-api.js` answers the new endpoints of §13 plus `GET /api/dashboard` and `GET /api/agent/up-next`; `tools/preview/client.js` is a pretend phone.
-- **Next:** build the real endpoints and engine changes with the same response shapes, give the desk a driver fed by the live stream (`DESK.driver`), then load `calling.js` and `calling.css` in `public/index.html`. Until then the installed app keeps its current screens.
+**2026-12-24: built, checked on the simulator only.**
+- **Server:** `engine.js` (agent-first dialling, sessions, wrap-up rules, owner-first incoming), `trace.js`, `callbacks.js`, `crm.js` (queue), `recordings.js` + `s3.js`, `telephony/causes.js`, `calling-api.js`.
+- **Screens:** `public/calling.js`, driven by the live stream through `public/desk-live.js`. `npm run preview` shows them on sample data without signing in.
+- **Tests:** `test/calling.test.js`, `test/sync.test.js`, role matrix in `test/api.test.js`.
+- **Defaults used for open questions:** the patient's own agent rings 20 s, then the next free agent; Mon to Sat 09:30 to 19:30; QA does not listen live.
+- **Not built:** follow-up limit check against `max_followup_days`; automatic close of a forgotten wrap-up; click-to-call API for the CRM; editing a rejected CRM entry before resending it.
+- **Never tested:** a real gateway or Asterisk, the staging CRM (sign-in and call-log), a real S3 bucket, upgrading a copy of the live 1.8.6 database.

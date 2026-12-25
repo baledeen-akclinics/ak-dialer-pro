@@ -1,4 +1,4 @@
-// GSM gateway trunk: 2 gateways × 32 SIM ports = 64 ports. Each port is a separate SIP account on Asterisk
+// GSM gateway trunk: one gateway with 21 SIM ports (19 national, 2 international) unless set otherwise on the GSM page. Each port is a separate SIP account on Asterisk
 // (the gateway registers every port), so the dialer knows exactly which SIM carries each call and can
 // enforce per-SIM limits, spread load evenly and take a failing SIM out of service automatically.
 'use strict';
@@ -11,8 +11,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS gsm_ports(
 try { db.exec('ALTER TABLE calls ADD COLUMN port TEXT'); } catch (e) { /* exists */ }
 try { db.exec("ALTER TABLE campaigns ADD COLUMN route TEXT DEFAULT 'trunk'"); } catch (e) { /* exists */ }
 db.exec('CREATE INDEX IF NOT EXISTS ix_calls_port ON calls(port,start)');
-for (const c of ['owner_user_id INTEGER', 'inbound_campaign_id INTEGER', "reg_state TEXT DEFAULT 'unknown'", 'reg_changed_at INTEGER']) { try { db.exec('ALTER TABLE gsm_ports ADD COLUMN ' + c); } catch (e) { /* exists */ } }
-if (!getSetting('gsm_gateways')) setSetting('gsm_gateways', JSON.stringify([{ id: 1, name: 'GSM Gateway 1', ip: '192.168.1.201', ports: 32 }, { id: 2, name: 'GSM Gateway 2', ip: '192.168.1.202', ports: 32 }]));
+for (const c of ['intl INTEGER DEFAULT 0', 'owner_user_id INTEGER', 'inbound_campaign_id INTEGER', "reg_state TEXT DEFAULT 'unknown'", 'reg_changed_at INTEGER']) { try { db.exec('ALTER TABLE gsm_ports ADD COLUMN ' + c); } catch (e) { /* exists */ } }
+const OLD_DEFAULT = JSON.stringify([{ id: 1, name: 'GSM Gateway 1', ip: '192.168.1.201', ports: 32 }, { id: 2, name: 'GSM Gateway 2', ip: '192.168.1.202', ports: 32 }]);
+// first start, or the old 64-SIM default that nobody ever filled in
+const FRESH = !getSetting('gsm_gateways') || (getSetting('gsm_gateways') === OLD_DEFAULT && getSetting('telephony_driver') !== 'asterisk' && !db.prepare("SELECT 1 FROM gsm_ports WHERE COALESCE(sim_number,'')<>'' OR intl=1 LIMIT 1").get());
+if (FRESH) setSetting('gsm_gateways', JSON.stringify([{ id: 1, name: 'GSM Gateway', ip: '192.168.1.201', ports: 21 }]));
 const busy = new Map();          // endpoint → callId
 function syncPorts() {
   const gws = JSON.parse(getSetting('gsm_gateways') || '[]');
@@ -23,6 +26,7 @@ function syncPorts() {
   if (gws.length) for (const r of db.prepare('SELECT endpoint FROM gsm_ports').all()) if (!keep.has(r.endpoint) && !busy.has(r.endpoint)) db.prepare('DELETE FROM gsm_ports WHERE endpoint=?').run(r.endpoint);
 }
 syncPorts();
+if (FRESH) db.exec("UPDATE gsm_ports SET intl=1 WHERE endpoint IN ('gsm1-p20','gsm1-p21')");
 
 const today0 = () => { const tz = 5.5 * 3600000; const d = new Date(Date.now() + tz); d.setUTCHours(0, 0, 0, 0); return d.getTime() - tz; };
 const qCounts = db.prepare("SELECT port, SUM(start>=?) day, SUM(start>=?) hour FROM calls WHERE port IS NOT NULL AND direction='out' AND start>=? GROUP BY port");
@@ -40,7 +44,8 @@ function usable(p, t, cnt, intl) {
 // and falls back to the shared SIMs when it is busy or at its limit.
 function pickPort(opts = {}) {
   const t = Date.now(); const cnt = counts(t); const uid = +opts.userId || 0;
-  const list = ports().filter(p => usable(p, t, cnt, !!opts.intl) && (opts.intl || !p.owner_user_id || p.owner_user_id === uid));
+  let list = ports().filter(p => usable(p, t, cnt, !!opts.intl) && (opts.intl || !p.owner_user_id || p.owner_user_id === uid));
+  if (opts.avoid && list.length > 1) list = list.filter(p => p.endpoint !== opts.avoid);   // the SIM that just failed for this patient
   if (!list.length) return null;
   list.sort((a, b) => ((b.owner_user_id === uid && uid) ? 1 : 0) - ((a.owner_user_id === uid && uid) ? 1 : 0) || ((cnt[a.endpoint] || {}).day || 0) - ((cnt[b.endpoint] || {}).day || 0) || (a.last_call_at || 0) - (b.last_call_at || 0));
   return list[0];
@@ -51,7 +56,7 @@ function take(endpoint, callId) { busy.set(endpoint, callId); _av.t = 0; db.prep
 function release(endpoint, result, engine) {
   if (!endpoint) return; busy.delete(endpoint); _av.t = 0;
   const p = db.prepare('SELECT * FROM gsm_ports WHERE endpoint=?').get(endpoint); if (!p) return;
-  const netFail = ['congestion', 'invalid', 'failed'].includes(result);
+  const netFail = ['network_failure', 'invalid_number', 'failed'].includes(result);
   const streak = netFail ? p.fail_streak + 1 : (['connected', 'abandoned', 'machine', 'answered'].includes(result) ? 0 : p.fail_streak);
   const limit = +getSetting('gsm_fail_limit') || 5;
   db.prepare('UPDATE gsm_ports SET fail_streak=?, last_result=? WHERE endpoint=?').run(streak, result, endpoint);

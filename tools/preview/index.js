@@ -20,14 +20,14 @@ Object.assign(process.env, { AKD_DATA: dir, AKD_ENV_FILE: path.join(dir, 'none.e
 
 const VIEW_AS = require('./seed').seed();
 require('../../server/index');
-const mock = require('./mock-api');
+const auth = require('../../server/auth');
+const signedIn = req => { const m = /(?:^|;\s*)akd_preview=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || ''); return m && auth.sessionUser(m[1]); };
 
 const PUB = path.join(__dirname, '..', '..', 'public');
-const FILES = { '/preview/client.js': [path.join(__dirname, 'client.js'), 'text/javascript; charset=utf-8'], '/calling.js': [path.join(PUB, 'calling.js'), 'text/javascript; charset=utf-8'], '/calling.css': [path.join(PUB, 'calling.css'), 'text/css; charset=utf-8'] };
+const FILES = { '/preview/client.js': [path.join(__dirname, 'client.js'), 'text/javascript; charset=utf-8'] };
 const page = () => fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')
-  .replace('</head>', '<link rel="stylesheet" href="/calling.css">\n</head>')
   .replace('<script src="/app.js">', '<script src="/preview/client.js"></script>\n<script src="/app.js">')
-  .replace('</body>', '<script src="/calling.js"></script>\n</body>');
+  .replace('<script src="/desk-live.js"></script>', '');   // the pretend phone takes its place
 
 // Cookies are shared by every port of localhost, so the preview keeps its own name and never signs you out of a real copy.
 const inward = c => String(c || '').split(/;\s*/).filter(x => x.startsWith('akd_preview=')).map(x => 'akd=' + x.slice(12)).join('; ');
@@ -52,11 +52,10 @@ const answer = async (req, res) => {
     const url = new URL(req.url, 'http://localhost'); const p = url.pathname;
     if (p.startsWith('/preview/as/')) return await signInAs(p.slice(12), res);
     if (p === '/') {
-      if (!mock.userOf(req)) return await signInAs('agent', res);
+      if (!signedIn(req)) return await signInAs('agent', res);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page());
     }
     if (Object.hasOwn(FILES, p)) { res.writeHead(200, { 'Content-Type': FILES[p][1], 'Cache-Control': 'no-store' }); return fs.createReadStream(FILES[p][0]).pipe(res); }
-    if (await mock.handle(req, res, url)) return;
     forward(req, res);
   } catch (e) { console.error('[preview]', e); if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"Preview error"}'); }
 };

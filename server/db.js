@@ -84,6 +84,13 @@ const DEFAULT_SETTINGS = {
   session_max_hours: '24', session_idle_min: '720', break_glass_users: 'admin', single_session_roles: 'agent,manager', cookie_secure: '0',
   crm_mode: 'dry_run',                       // off | dry_run | live
   crm_host: '', crm_port: '3306', crm_user: '', crm_pass: '', crm_db: 'intelli_akcrm_laravel',
+  idle_threshold_min: '5', offline_logout_sec: '60',   // live status (server/live.js)
+  // calling rules (server/engine.js)
+  calling_days: '1,2,3,4,5,6',               // 1 = Monday … 7 = Sunday
+  calling_start: '09:30', calling_end: '19:30', followup_min: '10:00', followup_max: '19:00', agent_leg_timeout_sec: '15',
+  crm_log_unconnected: '1',                  // also send calls that were not answered to the CRM
+  // recordings to Amazon S3 (server/recordings.js); keys only from the environment: AKD_AWS_ACCESS_KEY_ID, AKD_AWS_SECRET_ACCESS_KEY
+  recording_upload: '0', s3_bucket: '', s3_region: 'ap-south-1', s3_prefix: 'recordings/', recording_presign_sec: '300',
   idle_alert: '90', acw_alert: '120', gap_alert: '180', break_overrun_grace: '60', safe_harbor_sec: '2',
   mask_numbers: '1', recording_notice: 'This call may be recorded for quality and training purposes.',
   breaks: JSON.stringify({ 'Tea break': 15, 'Lunch break': 30, 'Washroom break': 7, 'Meeting with TL': 20, 'Discussion with peer': 10, 'Assessment report': 20, 'Custom email': 10, 'Away (unapproved)': 0 }),

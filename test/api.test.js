@@ -43,6 +43,8 @@ const ROUTES = [
   ['/api/crm/log', ['sup', 'admin']], ['/api/system', ['sup', 'admin']], ['/api/telephony', ['sup', 'admin']], ['/api/gsm', ['sup', 'admin']], ['/api/settings', ['admin']], ['/api/calls', ALL], ['/api/calls?format=csv', ['mgr', 'sup', 'admin', 'qa']],
   ['/api/qa/reviews', ['sup', 'admin', 'qa']], ['/api/userwise', ALL], ['/api/reports/productivity', ALL], ['/api/reports/productivity?format=csv', ['mgr', 'sup', 'admin', 'qa']], ['/api/reports/qa', ['mgr', 'sup', 'admin', 'qa']],
   ['/api/reports/campaigns', ['sup', 'admin', 'qa']], ['/api/reports/dispositions', ['mgr', 'sup', 'admin', 'qa']], ['/api/reports/sims', ['sup', 'admin', 'qa']], ['/api/msg/log', ['sup', 'admin', 'qa']],
+  ['/api/dashboard', ALL], ['/api/agent/up-next', ['agent', 'mgr']], ['/api/agent/pending-wrapups', ['agent', 'mgr']], ['/api/callbacks', ['agent', 'mgr', 'sup', 'admin']], ['/api/admin/crm-outbox', ['admin']], ['/api/admin/recordings', ['admin']],
+  ['/api/live/board', ['mgr', 'sup', 'admin']], ['/api/live/summary', ['mgr', 'sup', 'admin']], ['/api/alerts', ['mgr', 'sup', 'admin']], ['/api/calls/C-MINE/trace', ALL], ['/api/calls/C-OTHER/trace', ['admin', 'qa']],
 ];
 test('every route answers only the roles it is meant for', async () => {
   const wrong = [];
@@ -82,6 +84,12 @@ test('the live board shows a manager their own team only', async () => {
   const s = await firstEvent('mgr'); const ids = s.agents.map(a => a.id);
   assert.ok('me' in s && ids.includes(id.agent) && !ids.includes(id.other)); assert.ok(s.calls.every(c => !c.userId || ids.includes(c.userId)));
   const a = await firstEvent('agent'); assert.equal(a.agents, undefined); assert.ok(a.me); assert.equal((await firstEvent('qa')).agents, undefined);
+});
+
+test('the board and its summary stay inside the scope; the CRM feed is closed without a key', async () => {
+  const board = (await get('mgr', '/api/live/board')).map(a => a.id); assert.ok(board.includes(id.agent) && !board.includes(id.other)); assert.equal((await get('mgr', '/api/live/summary')).total, board.length);
+  for (const who of ['admin', 'nobody']) assert.ok([401, 404].includes((await call(who, 'GET', '/api/ext/agents')).status));
+  for (const [who, url] of [['agent', '/api/alerts/1/ack'], ['qa', '/api/alerts/1/ack'], ['agent', '/api/callbacks/1/close'], ['mgr', '/api/admin/crm-outbox/1/resend'], ['sup', '/api/admin/recordings/C-MINE/retry'], ['qa', '/api/agent/session/start']]) assert.equal((await call(who, 'POST', url, {})).status, 403, who + ' ' + url);
 });
 
 test('QA can save a review of a call', async () => {

@@ -75,10 +75,10 @@ test('an unanswered manual call returns the agent to Ready and records the resul
   assert.equal(db.prepare('SELECT result FROM calls WHERE id=?').get(call.id).result, 'busy');
 });
 
-test('the patient hanging up during the talk ends the call as hung up by the customer', () => {
+test('the patient hanging up during the talk ends the call as hung up by the patient', () => {
   const a = addAgent(engine); const c = addCampaign(engine, { agents: [a] }); const l = addLead(c, a);
   signIn(engine, a, c); const call = engine.manualDial(a.id, { leadId: l.id }); engine.onAnswered(call.id);
   engine.onRemoteHangup(call.id);
   assert.equal(a.state, S.ACW);
-  assert.equal(db.prepare('SELECT hangup_by FROM calls WHERE id=?').get(call.id).hangup_by, 'customer');
+  assert.equal(db.prepare('SELECT hangup_by FROM calls WHERE id=?').get(call.id).hangup_by, 'patient');
 });

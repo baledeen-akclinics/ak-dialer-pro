@@ -165,7 +165,7 @@ setInterval(waDockState, 3000);
 window.waReopen = () => openWa(WA_LAST);
 window.waCall = async leadId => {
   if (SNAP && SNAP.me && !['IDLE', 'BREAK'].includes(SNAP.me.state)) return toast('Finish the current call first');
-  try { const r = await api('/api/agent/wa-call', { body: { leadId } }); closeModal(); openWa(r.url); if (ROUTE !== 'panel') location.hash = 'panel'; toast('WhatsApp opened — press the call button there'); }
+  try { const r = await api('/api/agent/wa-call', { body: { leadId } }); closeModal(); openWa(r.url); if (ROUTE !== 'desk') location.hash = 'desk'; toast('WhatsApp opened — press the call button there'); }
   catch (e) { toast('⚠ ' + e.message); }
 };
 // "Send from my WhatsApp" uses the same opener (desktop app or WhatsApp Web, per Settings)

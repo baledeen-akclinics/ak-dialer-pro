@@ -1,8 +1,12 @@
-// New-CRM (intelli_akcrm_laravel) connector: writes every call outcome back, imports follow-up lists.
-// Modes (Settings → CRM): off | dry_run (statements logged, nothing written) | live (executed in one transaction).
+// New-CRM connector.
+//  - Every finished call is sent through the CRM's own API (POST /leads/{id}/call-logs), as the agent who made it, from a
+//    queue that survives restarts (crm_outbox). Modes in Settings: off | dry_run (kept here, nothing sent) | live.
+//  - The database connection below only reads: follow-up import and the conversion report.
 'use strict';
-const { db, getSetting } = require('./db');
+const { db, getSetting, audit } = require('./db');
 const { localDateTime } = require('./engine');
+const { trace } = require('./trace');
+const auth = require('./auth');
 
 let pool = null, poolKey = '';
 async function getPool() {
@@ -11,66 +15,87 @@ async function getPool() {
   if (!pool || key !== poolKey) { if (pool) pool.end().catch(() => {}); pool = mysql.createPool({ host: getSetting('crm_host'), port: +getSetting('crm_port') || 3306, user: getSetting('crm_user'), password: getSetting('crm_pass'), database: getSetting('crm_db'), connectionLimit: 4, timezone: '+05:30' }); poolKey = key; }
   return pool;
 }
-const lit = v => v == null || v === '' ? 'NULL' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/\\/g, '\\\\').replace(/'/g, "''") + "'";
-const show = (sql, p) => { let i = 0; return sql.replace(/\?/g, () => lit(p[i++])); };
-const tdur = s => { s = Math.max(0, Math.round(s || 0)); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(n => String(n).padStart(2, '0')).join(':'); };
-
-function statements({ call, lead, res, crmUserId }) {
-  const out = []; const ex = res || {};
-  const connected = !!call.connect;
-  const callDate = localDateTime(call.connect || call.start);
-  const dur = tdur((call.talk_sec != null ? call.talk_sec : 0) + (call.hold_sec || 0));
-  out.push({ sql: `INSERT INTO lead_call_logs (lead_id, called_by, call_date, call_duration, call_status, lead_status_id, procedure_category_id, potentials, cost_given_to_lead, tentative_procedure_date, expected_patient_budget, is_kd_consult, followup_date, description, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),NOW())`,
-    params: [lead.crm_lead_id, crmUserId || null, callDate, dur, connected ? 'connected' : 'not_connected', ex.statusId || null, ex.pc || null, ex.pot || null, ex.cost || null, ex.tpd || null, ex.budget || null, ex.kd || null, ex.followup || null, ex.comment || null] });
-  const sets = ['followup_date = ?'], p = [ex.followup || null];
-  if (ex.statusId) { sets.push('lead_status_id = ?'); p.push(ex.statusId); }
-  if (ex.pc) { sets.push('procedure_category_id = ?'); p.push(ex.pc); }
-  if (ex.pot) { sets.push('potentials = ?'); p.push(ex.pot); }
-  if (ex.cost) { sets.push('cost_given_to_lead = ?'); p.push(ex.cost); }
-  if (ex.kd) { sets.push('is_kd_consult = ?'); p.push(ex.kd); }
-  if (crmUserId) { sets.push('updated_by = ?'); p.push(crmUserId); }
-  sets.push('updated_at = NOW()'); p.push(lead.crm_lead_id);
-  out.push({ sql: `UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params: p });
-  if (ex.statusId && lead.grade && +ex.statusId !== +lead.grade)
-    out.push({ sql: `INSERT INTO lead_status_logs (lead_id, old_status_id, new_status_id, changed_by, source, created_at, updated_at) VALUES (?,?,?,?,'dialer',NOW(),NOW())`, params: [lead.crm_lead_id, lead.grade, ex.statusId, crmUserId || 0] });
-  return out;
+// ---------------- call logs → CRM API ----------------
+const iso = s => s ? s.slice(0, 10) + 'T' + s.slice(11, 19) + '+05:30' : undefined;
+const RESULT = { no_answer: 'no answer', busy: 'busy', rejected: 'declined', invalid_number: 'invalid number', network_failure: 'network problem', machine: 'answering machine', cancelled: 'cancelled' };
+const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+function bodyOf(row, res, connected) {
+  return clean({ connection_status: connected ? 'connected' : 'not_connected', call_summary: res.comment, call_duration: connected ? Math.round((row.talk_sec || 0) + (row.hold_sec || 0)) : 0, lead_status: res.statusId, followup_date: iso(res.followup),
+    procedure_category_id: res.pc, cost_given_to_lead: res.cost, is_kd_case: res.kd, potential: res.pot, tentative_procedure_date: res.tpd, expected_patient_budget: res.budget, expected_procedure_date: res.epd });
 }
-async function run(callId, stmts) {
-  const mode = getSetting('crm_mode');
-  const text = stmts.map(s => show(s.sql, s.params) + ';').join('\n');
-  if (mode === 'off') return;
-  if (mode !== 'live') { db.prepare('INSERT INTO crm_log(call_id,ts,mode,statements,status) VALUES(?,?,?,?,?)').run(callId, Date.now(), 'dry_run', text, 'logged'); db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run('dry_run', callId); return; }
-  let conn;
-  try {
-    conn = await (await getPool()).getConnection(); await conn.beginTransaction();
-    for (const s of stmts) await conn.query(s.sql, s.params);
-    await conn.commit();
-    db.prepare('INSERT INTO crm_log(call_id,ts,mode,statements,status) VALUES(?,?,?,?,?)').run(callId, Date.now(), 'live', text, 'written');
-    db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run('written', callId);
-  } catch (e) {
-    if (conn) await conn.rollback().catch(() => {});
-    db.prepare('INSERT INTO crm_log(call_id,ts,mode,statements,status,error) VALUES(?,?,?,?,?,?)').run(callId, Date.now(), 'live', text, 'failed', e.message);
-    db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run('failed', callId);
-  } finally { if (conn) conn.release(); }
+// next try for a patient we did not reach: two hours from now or the date already set, inside the CRM's follow-up hours
+function nextFollowup(lead) {
+  const lo = getSetting('followup_min') || '10:00', hi = getSetting('followup_max') || '19:00', two = localDateTime(Date.now() + 2 * 3600000);
+  const s = lead.followup_at && lead.followup_at > two ? lead.followup_at : two, hm = s.slice(11, 16);
+  if (hm < lo) return s.slice(0, 10) + ' ' + lo + ':00'; if (hm <= hi) return s.slice(0, 16) + ':00';
+  return localDateTime(Date.parse(s.slice(0, 10) + 'T12:00:00+05:30') + 86400000).slice(0, 10) + ' ' + lo + ':00';
 }
-function crmUserFor(userId) { const u = userId ? db.prepare('SELECT crm_user_id FROM users WHERE id=?').get(userId) : null; return u ? u.crm_user_id : null; }
+const setCall = (id, state) => db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run(state, id);
 function campaignSyncs(campaignId) { const c = campaignId ? db.prepare('SELECT crm_sync FROM campaigns WHERE id=?').get(campaignId) : null; return !c || c.crm_sync; }
-
+function enqueue(callId, lead, authorId, body) {   // one entry per call, whatever happens
+  const st = lead.crm_lead_id ? 'pending' : 'blocked';
+  if (!db.prepare('INSERT OR IGNORE INTO crm_outbox(call_id,crm_lead_id,author_user_id,body,state,last_error,created_at) VALUES(?,?,?,?,?,?,?)').run(callId, lead.crm_lead_id || null, authorId || null, JSON.stringify(body), st, st === 'blocked' ? 'This patient is not in the CRM yet' : null, Date.now()).changes) return;
+  setCall(callId, st === 'blocked' ? 'local' : 'queued'); if (st === 'pending') trace(callId, 'crm_queued');
+}
 function attach(engine) {
   engine.on('disposed', ({ call, res, agent }) => {
-    const row = db.prepare('SELECT * FROM calls WHERE id=?').get(call.id); const lead = call.lead ? db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id) : null;
-    if (!res) { db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run('missing', call.id); return; }
-    if (!lead || !lead.crm_lead_id || !campaignSyncs(call.campaignId)) { db.prepare('UPDATE calls SET crm_state=? WHERE id=?').run('local', call.id); return; }
-    lead.grade = call.lead.grade; // grade before this call
-    run(call.id, statements({ call: row, lead, res, crmUserId: crmUserFor(agent.id) }));
+    if (!res) return setCall(call.id, 'missing');
+    const lead = call.lead && db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id);
+    if (!lead || getSetting('crm_mode') === 'off' || !campaignSyncs(call.campaignId)) return setCall(call.id, 'local');
+    enqueue(call.id, lead, agent.id, bodyOf(db.prepare('SELECT * FROM calls WHERE id=?').get(call.id), res, true));
   });
   engine.on('autolog', ({ call, result }) => {
-    const lead = call.lead ? db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id) : null;
-    if (!lead || !lead.crm_lead_id || !campaignSyncs(call.campaignId)) return;
-    const next = localDateTime(Date.now() + 2 * 3600000);
-    const row = db.prepare('SELECT * FROM calls WHERE id=?').get(call.id) || { start: call.start };
-    run(call.id, statements({ call: row, lead, res: { comment: `Not connected – ${result} (auto-logged by dialer)`, followup: lead.followup_at && lead.followup_at > next ? lead.followup_at : next }, crmUserId: crmUserFor(call.reservedFor || lead.assigned_user_id) }));
+    const lead = call.lead && db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id);
+    if (!lead || !lead.crm_lead_id || getSetting('crm_mode') === 'off' || getSetting('crm_log_unconnected') === '0' || !campaignSyncs(call.campaignId)) return;
+    enqueue(call.id, lead, call.reservedFor || lead.assigned_user_id, bodyOf({}, { comment: `Not connected – ${RESULT[result] || result} (auto-logged by dialer)`, followup: result === 'invalid_number' ? null : nextFollowup(lead) }, false));
   });
+  // The server stopped while a log was being sent. The CRM has no way to recognise a repeat, so a person decides.
+  db.prepare("UPDATE crm_outbox SET state='failed', last_error=? WHERE state='sending'").run(MAYBE);
+  setInterval(() => work().catch(e => console.error('[crm]', e.message)), 5000).unref();
+}
+const MAYBE = 'No clear answer from the CRM. Check the patient’s call log there before sending again';
+const NOT_SENT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];   // the CRM was never reached
+const WAIT = [30, 60, 120, 300, 900, 3600];
+const safe = s => String(s || '').replace(/\d{8,}/g, '…').slice(0, 300);   // never keep a phone number from an error text
+function reason(b) { const f = b && (b.fields_error || b.errors); const t = f && typeof f === 'object' ? Object.values(f).flat().filter(x => typeof x === 'string').join(' ') : ''; return safe(t || b && b.message || 'The CRM refused this call log'); }
+let busy = false;
+async function work() {
+  const mode = getSetting('crm_mode'); if (busy || mode === 'off') return; busy = true;
+  try {
+    // logs of one patient go in the order the calls were made
+    const rows = db.prepare("SELECT * FROM crm_outbox o WHERE state='pending' AND next_try_at<=? AND NOT EXISTS (SELECT 1 FROM crm_outbox p WHERE p.crm_lead_id=o.crm_lead_id AND p.id<o.id AND p.state IN ('pending','sending')) ORDER BY id LIMIT 20").all(Date.now());
+    for (const r of rows) {
+      if (mode !== 'live') { db.prepare("UPDATE crm_outbox SET state='dry_run' WHERE id=?").run(r.id); setCall(r.call_id, 'dry_run'); continue; }
+      await sendOne(r);
+    }
+  } finally { busy = false; }
+}
+async function sendOne(r) {
+  const later = (msg, tries = r.attempts + 1) => {
+    if (tries >= 12) return fail(msg); db.prepare("UPDATE crm_outbox SET state='pending', attempts=?, next_try_at=?, last_error=? WHERE id=?").run(tries, Date.now() + WAIT[Math.max(0, Math.min(tries, WAIT.length) - 1)] * 1000, msg, r.id);
+  };
+  const fail = msg => { db.prepare("UPDATE crm_outbox SET state='failed', attempts=attempts+1, last_error=? WHERE id=?").run(msg, r.id); setCall(r.call_id, 'failed'); trace(r.call_id, 'crm_failed', msg); };
+  let token; try { token = await auth.crmToken(r.author_user_id); } catch (e) {
+    if (Date.now() - r.created_at > 86400000) return fail('The agent has not signed in with their CRM account for a day'); return later('Waiting for the agent to sign in with their CRM account', r.attempts);
+  }
+  db.prepare("UPDATE crm_outbox SET state='sending' WHERE id=?").run(r.id);
+  const a = await auth.crmRequest('POST', `/leads/${+r.crm_lead_id}/call-logs`, { token, body: JSON.parse(r.body), timeout: 20000 });
+  if (a.status >= 200 && a.status < 300 && a.data) {
+    const id = +a.data.call_log_id || null; db.prepare("UPDATE crm_outbox SET state='synced', attempts=attempts+1, crm_call_log_id=?, synced_at=?, last_error=NULL WHERE id=?").run(id, Date.now(), r.id);
+    db.prepare("UPDATE calls SET crm_state='written', crm_call_log_id=? WHERE id=?").run(id, r.call_id); return trace(r.call_id, 'crm_synced');
+  }
+  if ([401, 429, 500, 502, 503].includes(a.status)) return later(a.status === 401 ? 'The CRM did not accept the agent’s sign-in' : 'The CRM is busy or has a problem (' + a.status + ')');
+  if (a.status === 0 && NOT_SENT.includes(a.error)) return later('The CRM could not be reached');
+  if (a.status === 0 || a.status === 504 || a.status < 400) return fail(MAYBE);
+  fail(reason(a.body));
+}
+const outbox = from => db.prepare("SELECT o.id, o.call_id, u.name agent, l.name lead_name, o.state, o.attempts, o.created_at, o.synced_at, o.crm_call_log_id, o.last_error error, o.body FROM crm_outbox o LEFT JOIN calls c ON c.id=o.call_id LEFT JOIN leads l ON l.id=c.lead_id LEFT JOIN users u ON u.id=o.author_user_id WHERE o.state IN ('pending','sending','failed','blocked') OR o.created_at>=? ORDER BY o.id DESC LIMIT 1000").all(from).map(r => Object.assign(r, { body: JSON.parse(r.body) }));
+const counts = from => Object.fromEntries(db.prepare("SELECT state, COUNT(*) n FROM crm_outbox WHERE state IN ('pending','sending','failed','blocked') OR created_at>=? GROUP BY state").all(from).map(r => [r.state, r.n]));
+function resend(id, byUser) {
+  const r = db.prepare('SELECT o.*, l.crm_lead_id now_id FROM crm_outbox o LEFT JOIN calls c ON c.id=o.call_id LEFT JOIN leads l ON l.id=c.lead_id WHERE o.id=?').get(id); if (!r) return null;
+  if (!['failed', 'blocked', 'dry_run'].includes(r.state)) throw new Error('This call log is already sent or waiting');
+  const lead = r.crm_lead_id || r.now_id; if (!lead) throw new Error('This patient is not in the CRM yet');
+  db.prepare("UPDATE crm_outbox SET state='pending', attempts=0, next_try_at=0, last_error=NULL, crm_lead_id=? WHERE id=?").run(lead, id); setCall(r.call_id, 'queued'); audit(byUser, 'crm-resend', r.call_id); return true;
 }
 // Pull a day's follow-up list from New-CRM into a campaign, assigning each lead to the agent mapped to its CRM owner.
 async function importFollowups({ campaignId, date, statuses }) {
@@ -133,4 +158,4 @@ async function conversion({ from, to }) {
 }
 async function test() { const p = await getPool(); const [r] = await p.query('SELECT COUNT(*) n FROM leads'); return { ok: true, leads: r[0].n }; }
 async function testBilling() { const p = await billPool(); if (!p) throw new Error('Enter the Old-CRM server first'); const [r] = await p.query('SELECT COUNT(*) n FROM procedureBill'); return { ok: true, bills: r[0].n }; }
-module.exports = { testBilling, attach, importFollowups, test, statements, conversion };
+module.exports = { testBilling, attach, importFollowups, test, conversion, work, outbox, counts, resend, bodyOf, nextFollowup };

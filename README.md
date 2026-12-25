@@ -48,9 +48,17 @@ npm run lint
 npm start          # Simulator mode, http://localhost:8080
 npm run preview    # look at the screens without signing in: sample data, role switcher, http://localhost:8090
 ```
-The preview uses a temporary database of invented patients, answers only this computer, and never touches your data, the CRM or a phone line. It also shows the Module 2 screens (`public/calling.js`) that are not connected to the server yet.
+The preview uses a temporary database of invented patients, answers only this computer, and never touches your data, the CRM or a phone line.
 
 GitHub Actions runs lint and tests on every push and pull request.
+
+## Calling and live status
+- **Calling Desk:** the agent's phone rings first, then the patient. A calling session offers one patient at a time with a countdown; after each call the wrap-up must be saved. Calls are allowed only in the calling hours in Settings (default Mon to Sat, 09:30 to 19:30).
+- **Incoming calls** ring the patient's own agent first, then the next free one. Unanswered callers land in Missed Calls until someone reaches them.
+- **CRM call log:** every wrap-up is queued. The queue starts in *dry run* (nothing is sent) after install and upgrade; an admin switches it to live in Settings after checking the entries on the CRM Sync page. An entry with an unclear answer is not sent again automatically, to avoid duplicates.
+- **Recordings in the cloud:** put the AWS keys in `.env`, set bucket and region in Settings, then switch the upload on. The local file is deleted only after the upload is verified.
+- **Live Board:** state, time in state and today's numbers for each agent. *Idle* after 5 minutes without activity, *Offline* when the browser closes, signed out 60 seconds later (both in Settings).
+- **On the Asterisk server:** add a sound file named `akd-callback-message`; callers who waited too long hear it before the call ends.
 
 ## What is included
 - **Predictive dialing** with adaptive pacing and an abandon-rate cap (default 3%), plus progressive, preview and inbound (ACD) campaigns.

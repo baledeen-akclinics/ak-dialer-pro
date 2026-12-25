@@ -1,0 +1,64 @@
+// CRM call-log queue (against a pretend CRM) and recordings to S3 (against a pretend S3; signatures checked with Amazon's examples).
+'use strict';
+const h = require('./helpers');
+const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path'), http = require('node:http');
+process.env.AKD_SECRET_KEY = crypto.randomBytes(32).toString('base64');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { db, dbm, makeEngine, addAgent, addCampaign, addLead, signIn } = h;
+const crm = require('../server/crm'), auth = require('../server/auth'), s3 = require('../server/s3'), recordings = require('../server/recordings');
+
+let answer = null; const got = [];
+const crmServer = http.createServer((q, r) => { let d = ''; q.on('data', c => { d += c; }); q.on('end', () => { got.push({ url: q.url, auth: q.headers.authorization, body: JSON.parse(d) }); if (answer === 'cut') return q.socket.destroy(); r.writeHead(answer.code, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(answer.body)); }); });
+const { engine } = makeEngine(); crm.attach(engine);
+const realToken = auth.crmToken;
+test.before(async () => { await new Promise(ok => crmServer.listen(0, '127.0.0.1', ok)); dbm.setSetting('crm_api_base', `http://127.0.0.1:${crmServer.address().port}/api/v1`); auth.crmToken = async id => { if (id === 0) throw new Error('x'); return 'tok-' + id; }; });
+test.after(() => { auth.crmToken = realToken; crmServer.closeAllConnections(); crmServer.close(); });
+
+let crmId = 70000;
+function finished(o = {}) {   // one wrapped-up call
+  const a = addAgent(engine), c = addCampaign(engine, { agents: [a] }), l = addLead(c, a); if (!o.unlinked) db.prepare('UPDATE leads SET crm_lead_id=? WHERE id=?').run(++crmId, l.id); signIn(engine, a, c);
+  const call = engine.manualDial(a.id, { leadId: l.id }); if (o.result) engine.onFailed(call.id, o.result);
+  else { engine.onAnswered(call.id); engine.hangup(a.id); engine.dispose(a.id, { statusId: 4, comment: 'Wants a weekend slot', followup: new Date(Date.now() + 86400000 + 19800000).toISOString().slice(0, 10) + ' 11:30', pc: 2, budget: 50000 }); }
+  return { a, l, id: call.id, out: () => db.prepare('SELECT * FROM crm_outbox WHERE call_id=?').get(call.id), crm: crmId };
+}
+const pass = () => { db.exec('UPDATE crm_outbox SET next_try_at=0'); return crm.work(); };
+
+test('dry run keeps the call log here and sends nothing', async () => {
+  dbm.setSetting('crm_mode', 'dry_run'); const x = finished(); await pass(); assert.equal(x.out().state, 'dry_run'); assert.equal(got.length, 0);
+});
+test('live: each call is sent once, as the agent, in the shape the CRM expects', async () => {
+  dbm.setSetting('crm_mode', 'live'); answer = { code: 200, body: { status: true, data: { call_log_id: 881 } } }; const x = finished(); await pass(); await pass();
+  assert.equal(got.length, 1); assert.equal(got[0].url, `/api/v1/leads/${x.crm}/call-logs`); assert.equal(got[0].auth, 'Bearer tok-' + x.a.id);
+  const b = got[0].body; assert.equal(b.connection_status, 'connected'); assert.equal(b.lead_status, 4); assert.match(b.followup_date, /^\d{4}-\d\d-\d\dT11:30:00\+05:30$/); assert.equal(b.procedure_category_id, 2); assert.equal(typeof b.call_duration, 'number');
+  assert.equal(x.out().state, 'synced'); assert.equal(db.prepare('SELECT crm_call_log_id n FROM calls WHERE id=?').get(x.id).n, 881); assert.throws(() => crm.resend(x.out().id, 1), /already sent/);
+});
+test('an unanswered call is logged automatically, with a follow-up the CRM accepts', async () => {
+  got.length = 0; const x = finished({ result: 'busy' }); await pass(); assert.equal(got[0].body.connection_status, 'not_connected'); assert.match(got[0].body.call_summary, /Not connected – busy/); assert.equal(x.out().state, 'synced');
+  dbm.setSetting('followup_min', '10:00'); dbm.setSetting('followup_max', '19:00');
+  assert.equal(crm.nextFollowup({ followup_at: '2099-05-04 21:15:00' }), '2099-05-05 10:00:00'); assert.equal(crm.nextFollowup({ followup_at: '2099-05-04 08:00:00' }), '2099-05-04 10:00:00'); assert.equal(crm.nextFollowup({ followup_at: '2099-05-04 12:15:00' }), '2099-05-04 12:15:00');
+  dbm.setSetting('followup_min', '00:00'); dbm.setSetting('followup_max', '23:59');
+});
+test('refused, busy and unclear answers: refused and unclear wait for a person, busy is tried again', async () => {
+  answer = { code: 422, body: { status: false, message: 'Validation', fields_error: { followup_date: ['Too far ahead for 9876543210'] } } }; const a = finished(); await pass(); assert.equal(a.out().state, 'failed'); assert.match(a.out().last_error, /Too far ahead/); assert.doesNotMatch(a.out().last_error, /9876543210/);
+  answer = { code: 503, body: {} }; const b = finished(); await pass(); assert.equal(b.out().state, 'pending'); assert.ok(b.out().next_try_at > Date.now());
+  answer = { code: 200, body: { status: true, data: { call_log_id: 5 } } }; await pass(); assert.equal(b.out().state, 'synced');
+  answer = 'cut'; const c = finished(); await pass(); assert.equal(c.out().state, 'failed', 'the CRM may have saved it: never repeated by itself'); assert.match(c.out().last_error, /before sending again/);
+  answer = { code: 200, body: { status: true, data: { call_log_id: 6 } } }; crm.resend(c.out().id, 1); await pass(); assert.equal(c.out().state, 'synced');
+});
+test('a patient who is not in the CRM is held back', async () => { got.length = 0; const x = finished({ unlinked: true }); await pass(); assert.equal(x.out().state, 'blocked'); assert.equal(got.length, 0); assert.throws(() => crm.resend(x.out().id, 1), /not in the CRM/); });
+
+test('S3 signatures match the examples in Amazon’s documentation', () => {
+  const c = { id: 'AKIAIOSFODNN7EXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', region: 'us-east-1', host: 'examplebucket.s3.amazonaws.com' }, at = new Date('2013-05-24T00:00:00Z');
+  assert.match(s3.signedHeaders(c, 'GET', 'test.txt', { Range: 'bytes=0-9' }, s3.sha(''), at).authorization, /Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41$/);
+  assert.match(s3.presign(c, 'test.txt', 86400, {}, at), /X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404$/);
+});
+test('a recording is deleted here only after S3 has it unchanged', async () => {
+  const dir = path.join(h.dir, 'recordings'); fs.mkdirSync(dir, { recursive: true }); dbm.setSetting('recording_upload', '1'); dbm.setSetting('crm_mode', 'off');
+  const x = finished(), file = path.join(dir, x.id + '.wav'), wav = crypto.randomBytes(4000), stored = {}; fs.writeFileSync(file, wav); db.prepare('UPDATE calls SET recording=? WHERE id=?').run(x.id + '.wav', x.id); recordings.queue({ id: x.id });
+  const now = () => db.exec('UPDATE recording_uploads SET next_try_at=0'), up = () => db.prepare('SELECT * FROM recording_uploads WHERE call_id=?').get(x.id);
+  const cloud = { put: async (k, b) => { stored[k] = b; }, head: async k => ({ bytes: stored[k].length - 1, sha256: null }) };
+  now(); await recordings.work(engine, cloud); assert.equal(up().state, 'pending'); assert.equal(up().attempts, 1); assert.ok(fs.existsSync(file), 'the check failed: the recording stays');
+  cloud.head = async k => ({ bytes: stored[k].length, sha256: crypto.createHash('sha256').update(stored[k]).digest('base64') });
+  now(); await recordings.work(engine, cloud); assert.equal(up().state, 'done'); assert.ok(!fs.existsSync(file)); const key = db.prepare('SELECT recording_s3_key k FROM calls WHERE id=?').get(x.id).k; assert.match(key, new RegExp(`^recordings/\\d{4}/\\d\\d/\\d\\d/${x.id}\\.(wav|mp3)$`));
+});

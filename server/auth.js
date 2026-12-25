@@ -24,7 +24,7 @@ async function crmRequest(method, path, { body, token, timeout = 8000 } = {}) {
       headers: Object.assign({ Accept: 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}, token ? { Authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => null);
     return { status: r.status, data: j && j.status === true ? j.data || {} : null, body: j };
-  } catch (e) { return { status: 0, data: null, body: null }; }
+  } catch (e) { return { status: 0, data: null, body: null, error: (e.cause && e.cause.code) || e.name }; }
 }
 
 // ---------------- CRM tokens (encrypted at rest, one row per user) ----------------

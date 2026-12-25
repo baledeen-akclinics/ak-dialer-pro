@@ -1,9 +1,6 @@
 /* Preview only: the role switcher and a pretend phone for the calling desk. No call is placed and nothing is saved. */
 'use strict';
 (() => {
-  const loaded = new Promise(ok => addEventListener('load', ok)), realFetch = window.fetch.bind(window);
-  window.fetch = async (u, o) => { if (u === '/api/me') await loaded; return realFetch(u, o); };   // app.js starts only when calling.js has added its screens
-
   // ---------- bar ----------
   const ROLES = { agent: 'Agent', manager: 'Manager', supervisor: 'Supervisor', qa: 'Quality', admin: 'Admin' };
   const SHOW = { ready: 'Up next list', offer: 'Next patient countdown', dial: 'Calling a patient', incoming: 'Incoming call', stranger: 'Incoming, unknown number', talk: 'On a call', wrap: 'Wrap-up form', busy: 'Patient is busy', softphone: 'Softphone not answering', off: 'Signed out of calling' };
@@ -45,7 +42,7 @@
   const busy = () => !['ready', 'break', 'offer', 'off'].includes(D().phase);
   const driver = {
     async open() {
-      ready = ready || Promise.all([api('/api/agent/up-next'), api('/api/dashboard')]).then(([q, d]) => { all = q; D().queue = q.slice(); D().day = { calls: d.totals.calls, connected: d.totals.connected, talk: d.totals.talk }; D().peers = ['Aarti Verma', 'Divya Kaur', 'Jaspreet Rana']; if (D().phase === 'off') go('ready'); });
+      ready = ready || Promise.all([api('/api/agent/up-next'), api('/api/dashboard')]).then(([q, d]) => { all = q; D().queue = q.slice(); D().day = { calls: d.totals.calls, connected: d.totals.connected, talk: d.totals.talk }; D().peers = ['Aarti Verma', 'Divya Kaur', 'Jaspreet Rana'].map((name, i) => ({ id: i + 1, name })); if (D().phase === 'off') go('ready'); });
       try { await ready; } catch (e) { ready = null; return toast('⚠ ' + e.message); }
       const w = D().wanted; D().wanted = null; if (w && !busy()) { const l = all.find(x => x.id === w); if (l) dial(l); else toast('This patient is not in your list'); }
     },
@@ -56,7 +53,7 @@
     holdOffer() { const c = D().countdown; stop(); if (c.paused) { D().countdown = timer(c.total, c.left); later(c.left, () => dial(D().lead)); } else { c.paused = true; c.left = Math.max(0, c.until - Date.now()); } deskRender(); },
     skip() { D().session.skipped++; remove(D().lead); offer(); }, cancel() { stop(); if (D().session) { remove(D().lead); offer(); } else go('ready', { lead: null }); },
     answer() { D().day.calls++; talk(); }, decline() { toast('Declined: the call goes to the next free agent'); finish(); },
-    hold() { go(D().phase === 'hold' ? 'talk' : 'hold'); }, hangup() { endCall('Agent'); }, transfer(who) { toast('Transferred to ' + who); endCall('Agent'); },
+    hold() { go(D().phase === 'hold' ? 'talk' : 'hold'); }, hangup() { endCall('Agent'); }, transfer(id) { toast('Transferred to ' + D().peers.find(x => x.id === +id).name); endCall('Agent'); },
     save() { const l = D().lead; toast('Wrap-up saved for ' + (l.name || 'the new patient')); remove(l); finish(); },
     dialNumber(v) { v = String(v).replace(/\D/g, ''); if (!/^[6-9]\d{9}$/.test(v)) return toast('Enter a 10-digit mobile number'); dial({ id: null, name: null, phone: 'xxxxxx' + v.slice(-4), history: [] }); },
   };

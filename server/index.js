@@ -17,6 +17,10 @@ const activity = require('./activity');
 const wa = require('./waactivity');
 const auth = require('./auth');
 const users = require('./users');
+const recordings = require('./recordings');
+const calling = require('./calling-api');
+const callbacks = require('./callbacks');
+const live = require('./live');
 const { HttpError } = require('./http-error');
 const { can, permsOf, isCaller, scopeOf, inScope, scopeSql, leadInScope } = require('./scope');
 const { SimulatorDriver } = require('./telephony/simulator');
@@ -29,6 +33,7 @@ const VERSION = require('../package.json').version;
 const engine = new Engine();
 engine.setDriver(getSetting('telephony_driver') === 'asterisk' ? new AsteriskDriver() : new SimulatorDriver());
 crm.attach(engine);
+recordings.attach(engine);
 msg.attach(engine);
 upgrade.autoImport(crm);
 gsm.monitor(engine);
@@ -61,6 +66,7 @@ const sessionCookie = (req, value, maxAge) => `akd=${value}; HttpOnly; SameSite=
 function mayOpenLead(u, lead) {
   if (leadInScope(u, lead)) return true; if (!isCaller(u.role)) return false;
   const a = engine.agents.get(u.id), c = a && a.callId ? engine.calls.get(a.callId) : null;
+  const cb = callbacks.openRow(lead.phone); if (cb && cb.owner_user_id === u.id) return true;   // a missed call given to them
   return !!(c && c.lead && c.lead.id === lead.id) || !!db.prepare('SELECT 1 FROM calls WHERE lead_id=? AND user_id=? LIMIT 1').get(lead.id, u.id);
 }
 
@@ -70,27 +76,29 @@ const clients = new Set();
 function snapshotFor(u, snap) {
   return Object.assign({ t: snap.t }, can(u, 'live.view') ? floorFor(u, snap) : null, isCaller(u.role) ? seatFor(u, snap) : null);
 }
+const seesAlert = u => { const scope = scopeOf(u); return a => a.userId ? scope.has(a.userId) : u.role !== 'manager'; };   // server and SIM alerts: supervisors and up
 function floorFor(u, snap) {   // snap is shared by everyone this second: copy, never change it
-  const scope = scopeOf(u), team = u.role === 'manager';
+  const scope = scopeOf(u), team = u.role === 'manager', sees = seesAlert(u);
   const out = { campaigns: snap.campaigns, lines: snap.lines, gsm: snap.gsm,
     agents: snap.agents.filter(a => scope.has(a.id)).map(a => a.call ? Object.assign({}, a, { call: Object.assign({}, a.call, { phone: mask(a.call.phone, u) }) }) : a),
     // calls nobody has yet (queued, still dialling) are counted for everyone; a manager does not see whose they are
     calls: snap.calls.filter(c => !c.userId || scope.has(c.userId)).map(c => Object.assign({}, c, !c.userId && team ? { phone: '', leadName: '' } : { phone: mask(c.phone, u) })),
-    alerts: snap.alerts.filter(a => a.userId ? scope.has(a.userId) : !team).slice(0, 80) };
+    alerts: snap.alerts.filter(sees).slice(0, 80) };
   if (!team) out.msg = msg.summary();
   return out;
 }
 function seatFor(u, snap) {
     const a = engine.agents.get(u.id); const call = a && a.callId ? engine.calls.get(a.callId) : null;
-    let lead = null; if (call && call.lead) { lead = db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id); if (lead) lead.phone = mask(lead.phone, u); }
+    const failed = !call && a && a.failed ? a.failed : null, seat = l => l ? calling.named(Object.assign(l, { phone: mask(l.phone, u) })) : null, F = a && a.campaignId && engine.camp.get(a.campaignId);
+    let lead = null; if (failed && failed.leadId) lead = seat(db.prepare('SELECT * FROM leads WHERE id=?').get(failed.leadId)); if (call && call.lead) { lead = db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id); lead = seat(lead); }
     const camp = a && a.campaignId ? engine.camp.get(a.campaignId) : null;
-    return { me: a ? { state: a.state, since: a.since, reason: a.reason, campaignId: a.campaignId, pauseAfterCall: a.pauseAfterCall, bot: a.bot, lastCallEnd: a.lastCallEnd } : null,
-      call: call ? { id: call.id, dir: call.dir, state: call.state, phone: mask(call.phone, u), start: call.start, connect: call.connect, end: call.end, mode: call.mode, queueWait: call.queuedAt && call.agentRingAt ? Math.round((call.agentRingAt - call.queuedAt) / 1000) : null } : null,
-      lead, script: camp ? camp.c.script : '', campaignName: camp ? camp.c.name : '', wrapup: camp ? camp.c.wrapup_sec : 90,
+    return { me: a ? { state: a.state, since: a.since, reason: a.reason, campaignId: a.campaignId, pauseAfterCall: a.pauseAfterCall, bot: a.bot, lastCallEnd: a.lastCallEnd, session: a.session, sessionEnd: a.sessionEnd || null, failed: failed ? { callId: failed.callId, result: failed.result, at: failed.at } : null } : null,
+      call: call ? { id: call.id, dir: call.dir, state: call.state, phone: mask(call.phone, u), start: call.start, connect: call.connect, end: call.end, mode: call.mode, sim: call.port ? +String(call.port).slice(-2) : null, leg: call.leg, by: call.hangupBy || null, holdSec: call.holdSec || 0, ringAt: call.agentRingAt || null, ringFor: ((call.campaignId && engine.camp.get(call.campaignId) ? +engine.camp.get(call.campaignId).c.ring_next_sec : 0) || 20) * 1000, queueWait: call.queuedAt && call.agentRingAt ? Math.round((call.agentRingAt - call.queuedAt) / 1000) : null } : null,
+      lead, script: camp ? camp.c.script : '', campaignName: camp ? camp.c.name : '', preview_sec: F ? +F.c.preview_sec || 0 : 0, wrapup: camp ? camp.c.wrapup_sec : 90,
       notes: db.prepare('SELECT * FROM notes WHERE to_user=? AND read=0 ORDER BY ts DESC LIMIT 5').all(u.id),
       peers: snap.agents.filter(x => x.state === 'IDLE' && x.id !== u.id).map(x => ({ id: x.id, name: x.name })).slice(0, 40),
       queue: snap.calls.filter(c => c.state === 'queued').length, msgUnread: msg.unread(u.id),
-      preview: a && a.preview ? (() => { const l = db.prepare('SELECT * FROM leads WHERE id=?').get(a.preview.leadId); if (!l) return null; l.phone = mask(l.phone, u); const cp = engine.camp.get(a.preview.campaignId); return { lead: l, at: a.preview.at, autoSec: a.preview.autoSec, left: a.preview.autoSec ? Math.max(0, Math.ceil(a.preview.autoSec - engine.previewAge(a))) : null, held: a.preview.holdWhy || null, campaign: cp ? cp.c.name : '', script: cp ? cp.c.script : '' }; })() : null };
+      preview: a && a.preview ? (() => { const l = db.prepare('SELECT * FROM leads WHERE id=?').get(a.preview.leadId); if (!l) return null; seat(l); const cp = engine.camp.get(a.preview.campaignId); return { lead: l, at: a.preview.at, autoSec: a.preview.autoSec, left: a.preview.autoSec ? Math.max(0, Math.ceil(a.preview.autoSec - engine.previewAge(a))) : null, held: a.preview.holdWhy || null, campaign: cp ? cp.c.name : '', script: cp ? cp.c.script : '' }; })() : null };
 }
 setInterval(() => {
   if (!clients.size) return; const snap = engine.snapshot();
@@ -110,8 +118,17 @@ function stream(req, res, u) {
   if (a) { a.online++; if (a.bot) { a.bot = false; if (!a.callId && a.state !== S.OFF) engine.setState(a, S.OFF); } clearTimeout(a.offTimer); }
   res.on('close', () => {
     clients.delete(c);
-    if (a) { a.online = Math.max(0, a.online - 1); if (!a.online) a.offTimer = setTimeout(() => { if (!a.online && a.state !== S.OFF && !a.bot) { engine.autoLogout(a); if (a.state === S.OFF) audit(u.id, 'auto-logout', 'browser disconnected 2 min'); } }, 120000); }
+    if (a) { a.online = Math.max(0, a.online - 1); if (!a.online) a.offTimer = setTimeout(() => { if (!a.online && a.state !== S.OFF && !a.bot) { engine.autoLogout(a); if (a.state === S.OFF) audit(u.id, 'auto-logout', 'browser closed'); } }, Math.max(10, +getSetting('offline_logout_sec') || 60) * 1000); }
   });
+}
+// a wrong value here would stop calls or lose them: refuse it with the reason
+function badSetting(k, v) {
+  if (['calling_start', 'calling_end', 'followup_min', 'followup_max'].includes(k) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) return 'Enter times as HH:MM';
+  if (['idle_threshold_min', 'offline_logout_sec'].includes(k) && !(+v >= 1)) return 'Enter a number above zero';
+  if (k === 'calling_days' && !/^[1-7](,[1-7])*$/.test(v)) return 'Choose at least one calling day';
+  if (k === 's3_bucket' && v && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(v)) return 'The bucket name may have small letters, numbers and dashes only';
+  if (k === 's3_region' && v && !/^[a-z]{2}(-[a-z]+)+-\d$/.test(v)) return 'Enter the region like ap-south-1';
+  return null;
 }
 // ---------------- API ----------------
 async function api(req, res, url) {
@@ -135,6 +152,7 @@ async function api(req, res, url) {
     if (M === 'GET') b = Object.assign({}, Q, b);
     try { return ok(res, msg.hook(p.slice(11), b, Q)); } catch (e) { return fail(res, e.code || 400, e.message); }
   }
+  if (p === '/api/ext/agents' && M === 'GET') return ok(res, live.ext(req, engine));
   const u = auth.sessionUser(tokenOf(req));
   if (!u) return fail(res, 401, 'Please sign in');
   auth.touch(tokenOf(req));
@@ -155,13 +173,15 @@ async function api(req, res, url) {
   if (u.must_change) return fail(res, 403, 'Set your own password first');
   if (p === '/api/stream') return stream(req, res, u);
 
+  const page = await calling.handle({ u, p, M, engine, body: () => body(req), mask: v => mask(v, u) });
+  if (page !== undefined) return ok(res, page);
   // ---- agent actions ----
   if (p.startsWith('/api/agent/')) {
     allow('call.make');
     const act = p.slice(11);
     if (M !== 'POST' && !['calls', 'stats', 'leads', 'history', 'intl-status', 'qa'].includes(act)) return fail(res, 405, 'Use POST');
     const b = M === 'POST' ? await body(req) : {};
-    const uid = u.id;
+    const uid = u.id; if (act !== 'activity' && act !== 'screen' && M === 'POST') engine.activity(uid);   // those two are sent by the PC itself, not by the agent
     if (['dial', 'intl-dial', 'history'].includes(act) && (b.leadId || Q.leadId)) { const l = db.prepare('SELECT * FROM leads WHERE id=?').get(+(b.leadId || Q.leadId)); if (!l) return fail(res, 404, 'Lead not found'); if (!mayOpenLead(u, l)) return fail(res, 403, 'Not your lead'); }
     switch (act) {
       case 'login': engine.login(uid, { campaignId: b.campaignId }); return ok(res);
@@ -173,6 +193,11 @@ async function api(req, res, url) {
       case 'answer': engine.answerInbound(uid); return ok(res);
       case 'hold': engine.hold(uid); return ok(res);
       case 'hangup': engine.hangup(uid); return ok(res);
+      case 'decline': { const c = engine.calls.get((engine.agents.get(uid) || {}).callId); if (!c || c.state !== 'agent_ring') return fail(res, 409, 'This call is no longer ringing'); engine.hangup(uid); return ok(res); }
+      case 'session/start': engine.startSession(uid, b.filter); return ok(res);
+      case 'session/stop': engine.endSession(engine.agents.get(uid), 'stopped'); return ok(res);
+      case 'next': engine.next(uid); return ok(res);
+      case 'activity-ping': return ok(res);
       case 'transfer': engine.transfer(uid, b.toUserId); return ok(res);
       case 'dispose': engine.dispose(uid, b); return ok(res);
       case 'wa-call': {
@@ -221,17 +246,26 @@ async function api(req, res, url) {
     allow('live.control');
     if (M !== 'POST') return fail(res, 405, 'Use POST');
     const b = await body(req); const a = engine.agents.get(+b.userId);
+    if (p === '/api/sup/monitor/leave') { const left = await engine.unmonitor(String(b.callId), u); if (left) audit(u.id, 'monitor-leave', b.callId); return ok(res); }
     if (p === '/api/sup/monitor') { if (!['listen', 'whisper', 'barge'].includes(b.mode)) return fail(res, 400, 'Choose Listen, Whisper or Barge'); allow('monitor.' + b.mode); const call = engine.calls.get(b.callId); if (!call) return fail(res, 404, 'That call has ended'); if (!call.userId) return fail(res, 409, 'No agent is on that call yet'); within(call.userId); }
     else { if (!a || !isCaller(a.role)) return fail(res, 404, 'Agent not found'); within(a.id); }
     switch (p.slice(9)) {
-      case 'ready': engine.ready(a.id); audit(u.id, 'force-ready', a.name); return ok(res);
-      case 'pause': engine.pause(a.id, b.reason || 'Meeting with TL'); audit(u.id, 'force-pause', a.name); return ok(res);
+      case 'ready': engine.forced(u.id, () => engine.ready(a.id)); audit(u.id, 'force-ready', a.name); return ok(res);
+      case 'pause': engine.forced(u.id, () => engine.pause(a.id, b.reason || 'Meeting with TL')); audit(u.id, 'force-pause', a.name); return ok(res);
       case 'logout': engine.logout(a.id, u.id); return ok(res);
       case 'note': db.prepare('INSERT INTO notes(to_user,from_user,text,ts) VALUES(?,?,?,?)').run(a.id, u.id, String(b.text || '').slice(0, 500), Date.now()); return ok(res);
-      case 'monitor': { const r = await engine.driver.monitor(b.callId, db.prepare('SELECT * FROM users WHERE id=?').get(u.id), b.mode); audit(u.id, 'monitor-' + b.mode, b.callId); return ok(res, r); }
+      case 'monitor': { const r = await engine.monitor(b.callId, db.prepare('SELECT * FROM users WHERE id=?').get(u.id), b.mode); audit(u.id, 'monitor-' + b.mode, b.callId); return ok(res, r); }
     }
     return fail(res, 404, 'Unknown action');
   }
+  // ---- live status ----
+  if (p === '/api/live/board' || p === '/api/live/summary') {
+    allow('live.view'); const f = floorFor(u, engine.snapshot()), a = f.agents.filter(x => (!Q.team || x.team === Q.team) && (!Q.campaign || x.campaignId === +Q.campaign) && (!Q.state || x.display === Q.state));
+    if (p.endsWith('board')) return ok(res, a);
+    return ok(res, Object.assign(live.summary(a), { teams: Object.fromEntries([...new Set(a.map(x => x.team || ''))].map(t => [t, live.summary(a.filter(x => (x.team || '') === t)).states])), queue: f.calls.filter(c => c.state === 'queued').length, lines: f.lines, sims: f.gsm }));
+  }
+  if (p === '/api/alerts') { allow('live.view'); return ok(res, live.recent().filter(seesAlert(u)).filter(x => Q.ack === undefined || !!x.ackBy === (Q.ack === '1'))); }
+  if (/^\/api\/alerts\/\d+\/ack$/.test(p) && M === 'POST') { allow('live.control'); live.ack(engine, u, +p.split('/')[3], seesAlert(u)); return ok(res); }
   // ---- campaigns ----
   if (p === '/api/campaigns' && M === 'GET') {
     allow('campaigns.view');
@@ -248,9 +282,11 @@ async function api(req, res, url) {
   }
   if (p.startsWith('/api/campaigns')) allow('campaigns.edit');
   if (p === '/api/campaigns' && M === 'POST') {
-    const b = await body(req); const f = ['name', 'type', 'status', 'ownership', 'max_ratio', 'target_abandon', 'ring_timeout', 'max_attempts', 'retry_minutes', 'start_time', 'end_time', 'caller_id', 'wrapup_sec', 'amd', 'recording', 'script', 'inbound_did', 'crm_sync', 'route', 'preview_sec', 'daily_reset', 'priority_agents', 'ivr_enabled', 'ivr_greeting', 'ivr_options', 'ivr_timeout'];
+    const b = await body(req); const f = ['name', 'type', 'status', 'ownership', 'max_ratio', 'target_abandon', 'ring_timeout', 'max_attempts', 'retry_minutes', 'start_time', 'end_time', 'caller_id', 'wrapup_sec', 'amd', 'recording', 'script', 'inbound_did', 'crm_sync', 'route', 'preview_sec', 'daily_reset', 'priority_agents', 'ivr_enabled', 'ivr_greeting', 'ivr_options', 'ivr_timeout', 'lead_order', 'ring_next_sec', 'max_queue_wait_sec', 'inbound_owner_first', 'callback_reassign_hours'];
     if (!b.name) return fail(res, 400, 'Campaign name is required');
-    if (!b.route) b.route = 'trunk';
+    if (!b.route) b.route = 'gsm';
+    if (!['followup_due_first', 'priority', 'oldest_first', 'rotation'].includes(b.lead_order)) b.lead_order = 'followup_due_first';
+    const lim = (k, lo, hi, d) => { b[k] = Math.min(hi, Math.max(lo, Math.round(+b[k]) || d)); }; lim('ring_next_sec', 5, 60, 20); lim('max_queue_wait_sec', 20, 900, 120); lim('callback_reassign_hours', 1, 24, 4); b.inbound_owner_first = b.inbound_owner_first === undefined ? 1 : +b.inbound_owner_first ? 1 : 0;
     // inbound: up to 10 priority agents (in order) and an optional IVR menu (key 0–9 → inbound campaign)
     b.priority_agents = (Array.isArray(b.priority_agents) ? b.priority_agents : String(b.priority_agents || '').split(',')).map(Number).filter((x, i, a) => x > 0 && a.indexOf(x) === i).slice(0, 10).join(',');
     let io = {}; try { io = typeof b.ivr_options === 'object' && b.ivr_options ? b.ivr_options : JSON.parse(b.ivr_options || '{}'); } catch (e) { return fail(res, 400, 'IVR options are not valid'); }
@@ -414,6 +450,7 @@ async function api(req, res, url) {
     allow('settings.edit');
     if (M === 'GET') { const rows = Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, /pass|secret/.test(r.key) && r.value ? '••••••' : r.value])); return ok(res, rows); }
     const b = await body(req); const before = getSetting('telephony_driver');
+    for (const [k, v] of Object.entries(b)) { const bad = badSetting(k, v); if (bad) return fail(res, 400, bad); }
     for (const [k, v] of Object.entries(b)) { if (/pass|secret/.test(k) && v === '••••••') continue; if (k === 'wa_counter_secret') continue; setSetting(k, typeof v === 'object' ? JSON.stringify(v) : v); }
     if (getSetting('telephony_driver') !== before) { engine.setDriver(getSetting('telephony_driver') === 'asterisk' ? new AsteriskDriver() : new SimulatorDriver()); }
     audit(u.id, 'settings-save', Object.keys(b)); return ok(res);
@@ -471,6 +508,8 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/recording\/([A-Z0-9-]+)$/))) {
     allow('recording.play'); if (Q.download === '1') allow('recording.download');
     if (u.role !== 'admin') { const c = db.prepare('SELECT user_id FROM calls WHERE id=?').get(m[1]); if (!c) return fail(res, 404, 'Call not found'); within(c.user_id); }
+    const s3Key = (db.prepare('SELECT recording_s3_key k FROM calls WHERE id=?').get(m[1]) || {}).k;
+    if (s3Key) { const dl = Q.download === '1'; let to; try { to = recordings.link(s3Key, dl); } catch (e) { return fail(res, 503, e.message); } audit(u.id, dl ? 'recording-download' : 'recording-play', m[1]); res.writeHead(302, { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end(); }
     const dirs = [path.join(DATA_DIR, 'recordings'), getSetting('recordings_dir') || '/var/spool/asterisk/recording'];
     for (const d of dirs) for (const ext of ['.wav', '.mp3']) { const f = path.join(d, m[1] + ext); if (fs.existsSync(f)) { const dl = Q.download === '1'; audit(u.id, dl ? 'recording-download' : 'recording-play', m[1]); res.writeHead(200, Object.assign({ 'Content-Type': MIME[ext] }, dl ? { 'Content-Disposition': `attachment; filename="${m[1]}${ext}"` } : {})); return fs.createReadStream(f).pipe(res); } }
     return fail(res, 404, 'No recording file: recording off, not answered, simulator or WhatsApp call, or deleted after the retention period');

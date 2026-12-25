@@ -57,14 +57,14 @@ test('the least-used SIM today is picked first', () => {
 
 test('a SIM is blocked automatically after repeated network failures', () => {
   const limit = 5;
-  for (let i = 0; i < limit - 1; i++) { gsm.take('gsm1-p01', 'F' + i); gsm.release('gsm1-p01', 'congestion'); }
+  for (let i = 0; i < limit - 1; i++) { gsm.take('gsm1-p01', 'F' + i); gsm.release('gsm1-p01', 'network_failure'); }
   assert.equal(db.prepare('SELECT blocked FROM gsm_ports WHERE endpoint=?').get('gsm1-p01').blocked, 0);
-  gsm.take('gsm1-p01', 'F9'); gsm.release('gsm1-p01', 'congestion');
+  gsm.take('gsm1-p01', 'F9'); gsm.release('gsm1-p01', 'network_failure');
   assert.equal(db.prepare('SELECT blocked FROM gsm_ports WHERE endpoint=?').get('gsm1-p01').blocked, 1);
 });
 
 test('a connected call resets the failure count', () => {
-  for (let i = 0; i < 3; i++) gsm.release('gsm1-p01', 'congestion');
+  for (let i = 0; i < 3; i++) gsm.release('gsm1-p01', 'network_failure');
   gsm.release('gsm1-p01', 'connected');
   assert.equal(db.prepare('SELECT fail_streak FROM gsm_ports WHERE endpoint=?').get('gsm1-p01').fail_streak, 0);
 });

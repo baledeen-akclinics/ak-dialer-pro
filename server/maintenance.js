@@ -28,7 +28,7 @@ async function nightly() {
   try {
     for (const dir of recDirs()) {
       for (const f of fs.readdirSync(dir)) {
-        const fp = path.join(dir, f); let st; try { st = fs.statSync(fp); } catch (e) { continue; } if (!st.isFile() || !/\.(wav|mp3)$/i.test(f)) continue;
+        const fp = path.join(dir, f); let st; try { st = fs.statSync(fp); } catch (e) { continue; } if (!st.isFile() || !/\.(wav|mp3)$/i.test(f)) continue; const up = db.prepare("SELECT state FROM recording_uploads WHERE call_id=?").get(f.replace(/\.\w+$/, '')); if (up && up.state !== 'done') continue;   // still to be stored in the cloud: never touch it here
         // one file we may not touch must not stop the clean-up of all the others
         if (Date.now() - st.mtimeMs > keepMs) { try { fs.unlinkSync(fp); freed += st.size; deleted++; } catch (e) { errors++; firstError = firstError || `${fp}: ${e.code || e.message}`; } continue; }
         kept++;
@@ -39,6 +39,7 @@ async function nightly() {
         }
       }
     }
+    require('./trace').purge(Date.now() - 180 * 86400000); db.prepare('DELETE FROM alerts WHERE ts<?').run(Date.now() - 180 * 86400000);
     db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
   } catch (e) { console.error('[maintenance]', e.message); }
   if (errors) console.error(`[maintenance] ${errors} recording file(s) could not be changed, e.g. ${firstError} — see the Troubleshooting Guide, Recordings`);
@@ -63,4 +64,4 @@ function schedule(engine) {
     if (+parts.hour >= (+getSetting('maintenance_hour') || 2) && parts.month + '-' + parts.day !== lastDay && getSetting('maint_last_day') !== parts.month + '-' + parts.day) { lastDay = parts.month + '-' + parts.day; require('./db').setSetting('maint_last_day', lastDay); nightly(); }
   }, 60000).unref();
 }
-module.exports = { health, nightly, backup, schedule };
+module.exports = { health, nightly, backup, schedule, recDirs };

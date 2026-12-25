@@ -31,7 +31,8 @@ test('new endpoints keep the role rules and hide full phone numbers', async () =
   const cb = (await get(manager, '/api/callbacks')).data, open = cb.find(c => c.status === 'pending'); assert.ok(open); assert.ok(cb.every(c => /^xxxxxx\d{4}$/.test(c.phone)));
   assert.equal((await get(agent, `/api/callbacks/${open.id}/close`, { reason: 'spam' })).code, 403);
   assert.equal((await get(manager, `/api/callbacks/${open.id}/close`, { reason: 'nonsense' })).code, 400);
-  assert.equal((await get(manager, `/api/callbacks/${open.id}/close`, { reason: 'spam' })).data.status, 'closed');
+  assert.equal((await get(manager, `/api/callbacks/${open.id}/close`, { reason: 'spam' })).code, 200); assert.equal((await get(manager, '/api/callbacks')).data.find(c => c.id === open.id).status, 'closed');
+  assert.equal((await get(manager, `/api/callbacks/${open.id}/close`, { reason: 'spam' })).code, 409);
 });
 test('a finished call has an ordered trace', async () => {
   const c = await as('manager'), call = (await get(c, '/api/calls?connected=1&minTalk=20')).data.find(x => x.end && x.direction === 'out');

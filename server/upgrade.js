@@ -70,7 +70,6 @@ function autoImport(crm) {
     catch (e) { audit(null, 'crm-auto-import-failed', e.message); console.error('[crm auto-import]', e.message); }
   }, 60000).unref();
 }
-module.exports = { recover, autoImport };
 
 // the daily dump is dialled predictively on each agent's own leads (owner only); switch older installs once
 if (!getSetting('upg_dump_predictive')) { db.prepare("UPDATE campaigns SET type='predictive', max_ratio=MAX(max_ratio,2.5) WHERE name LIKE 'Daily Dump%' AND type='preview' AND ownership='strict'").run(); setSetting('upg_dump_predictive', '1'); }
@@ -142,3 +141,49 @@ function usersV2() {
   finally { db.exec('PRAGMA foreign_keys=ON'); }
 }
 if (!getSetting('upg_users_v2')) usersV2();
+
+// ---- Module 2: call trace, missed-call callbacks, calling sessions, CRM outbox, recording uploads ----
+for (const c of ['result_detail TEXT', 'hangup_cause INTEGER', 'originate_mode TEXT', 'agent_ring_sec INTEGER', 'attempt_no INTEGER', 'callback_id INTEGER', 'session_id INTEGER', 'recording_s3_key TEXT', 'recording_state TEXT', 'crm_call_log_id INTEGER']) add('calls', c);
+add('campaigns', "lead_order TEXT DEFAULT 'followup_due_first'"); add('campaigns', 'ring_next_sec INTEGER DEFAULT 20'); add('campaigns', 'max_queue_wait_sec INTEGER DEFAULT 120'); add('campaigns', 'inbound_owner_first INTEGER DEFAULT 1'); add('campaigns', 'callback_reassign_hours INTEGER DEFAULT 4');
+db.exec(`
+CREATE INDEX IF NOT EXISTS ix_calls_result ON calls(result, start);
+CREATE INDEX IF NOT EXISTS ix_calls_dir ON calls(direction, start);
+CREATE TABLE IF NOT EXISTS call_events(id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, ts INTEGER NOT NULL, type TEXT NOT NULL, user_id INTEGER, port TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS ix_cev_call ON call_events(call_id, ts);
+CREATE INDEX IF NOT EXISTS ix_cev_ts ON call_events(ts);
+CREATE TABLE IF NOT EXISTS callbacks(id INTEGER PRIMARY KEY, phone TEXT NOT NULL, lead_id INTEGER, campaign_id INTEGER, owner_user_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','attempted','connected','closed')), first_missed_at INTEGER, last_missed_at INTEGER, missed_count INTEGER DEFAULT 1,
+  attempts INTEGER DEFAULT 0, last_attempt_at INTEGER, due_at INTEGER, close_reason TEXT, closed_by INTEGER, closed_at INTEGER, source_call_id TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_cb_open ON callbacks(phone) WHERE status IN ('pending','attempted');
+CREATE INDEX IF NOT EXISTS ix_cb_owner ON callbacks(owner_user_id, status, due_at);
+CREATE TABLE IF NOT EXISTS call_sessions(id INTEGER PRIMARY KEY, user_id INTEGER, campaign_id INTEGER, filter TEXT, started_at INTEGER, ended_at INTEGER, end_reason TEXT,
+  offered INTEGER DEFAULT 0, dialled INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, connected INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS crm_outbox(id INTEGER PRIMARY KEY, call_id TEXT UNIQUE, crm_lead_id INTEGER, author_user_id INTEGER, body TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','synced','failed','dry_run','blocked')),
+  attempts INTEGER DEFAULT 0, next_try_at INTEGER DEFAULT 0, last_error TEXT, crm_call_log_id INTEGER, created_at INTEGER, synced_at INTEGER);
+CREATE INDEX IF NOT EXISTS ix_outbox_due ON crm_outbox(state, next_try_at);
+CREATE TABLE IF NOT EXISTS recording_uploads(call_id TEXT PRIMARY KEY, state TEXT DEFAULT 'pending' CHECK(state IN ('pending','converting','uploading','verifying','done','failed')),
+  attempts INTEGER DEFAULT 0, next_try_at INTEGER DEFAULT 0, bytes INTEGER, sha256 TEXT, s3_key TEXT, last_error TEXT, updated_at INTEGER);
+CREATE INDEX IF NOT EXISTS ix_upl_due ON recording_uploads(state, next_try_at);
+UPDATE call_sessions SET ended_at=started_at, end_reason='restart' WHERE ended_at IS NULL;`);
+if (!getSetting('upg_calling')) {
+  db.exec("UPDATE calls SET result='invalid_number' WHERE result='invalid'; UPDATE calls SET result='network_failure' WHERE result='congestion'; UPDATE calls SET hangup_by='patient' WHERE hangup_by='customer'");
+  // Calls go out through the GSM gateway. Installs that never named a real operator trunk move to it, and dialling several
+  // patients per agent stays off until the SIM operator has approved it (GSM page).
+  if ((getSetting('sip_trunk') || 'trunk-provider') === 'trunk-provider') {
+    const off = getSetting('gsm_predictive_ack') ? 0 : db.prepare("UPDATE campaigns SET type='progressive' WHERE type='predictive'").run().changes;
+    const moved = db.prepare("UPDATE campaigns SET route='gsm' WHERE COALESCE(route,'trunk')='trunk'").run().changes;
+    if (off || moved) audit(null, 'campaigns-upgraded', { predictiveOff: off, toGsm: moved });
+  }
+  db.exec("UPDATE campaigns SET preview_sec=15 WHERE type='progressive' AND COALESCE(preview_sec,0)=0");
+  // the CRM is written through its API now, not its database: check the entries in "CRM Sync" first, then switch to Live
+  if (getSetting('crm_mode') === 'live') { setSetting('crm_mode', 'dry_run'); audit(null, 'crm-mode-reset', 'live → dry_run'); console.log('  Upgrade: CRM writing is now in "Dry run". Check the CRM Sync page, then switch it to Live in Settings.'); }
+  setSetting('upg_calling', '1');
+}
+
+// ---- Module 3: live status ----
+add('agent_events', 'by_user_id INTEGER');   // who changed the state, when it was not the agent
+db.exec(`CREATE INDEX IF NOT EXISTS ix_ev_start ON agent_events(start);
+CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, key TEXT, user_id INTEGER, name TEXT, severity TEXT, kind TEXT, message TEXT, ts INTEGER, ack_by INTEGER, ack_at INTEGER);
+CREATE INDEX IF NOT EXISTS ix_alerts_ts ON alerts(ts);`);
+module.exports = { recover, autoImport };

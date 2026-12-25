@@ -30,7 +30,9 @@ function seed() {
   db.exec("UPDATE users SET name='Ritika Anand' WHERE username='sup1'; UPDATE users SET name='Vivek Suri' WHERE username='sup2'; UPDATE users SET name='Nidhi Walia' WHERE username='sup3'; UPDATE users SET name=replace(name,' (TL)','')");
   // managers call too: give each some leads of their own
   staff.filter(u => u.role === 'manager').forEach((m, i) => db.prepare('UPDATE leads SET assigned_user_id=? WHERE id IN (SELECT id FROM leads WHERE campaign_id=2 AND assigned_user_id IS NOT NULL ORDER BY id DESC LIMIT 40 OFFSET ?)').run(m.id, i * 40));
-  day(staff.filter(u => u.role === 'agent' || u.role === 'manager'));
+  setSetting('crm_mode', 'off');   // the queues below stay as they are: nothing is sent, nothing changes by itself
+  day(staff.filter(u => u.role === 'agent' || u.role === 'manager')); after();
+  for (const p of db.prepare('SELECT id,port FROM gsm_ports').all()) db.prepare('UPDATE gsm_ports SET sim_number=?, blocked=?, blocked_reason=?, reg_state=? WHERE id=?').run('98' + between(10000000, 99999999), p.port === 7 ? 1 : 0, p.port === 7 ? '5 failed calls in a row' : null, p.port === 14 ? 'offline' : 'online', p.id);
   db.exec('COMMIT');
   return { agent: 'agent01', manager: 'tl.manya', supervisor: 'sup1', qa: 'qa1', admin: 'admin' };
 }
@@ -69,5 +71,29 @@ function day(callers) {
   // some follow-ups fall due today, so "Up next" has work in it
   const due = db.prepare('UPDATE leads SET followup_at=?, last_comment=?, grade=CASE WHEN grade IN (14,16) THEN 5 ELSE grade END WHERE id=?'), y = new Date(now), ymd = `${y.getFullYear()}-${pad(y.getMonth() + 1)}-${pad(y.getDate())}`;
   for (const u of callers) for (const l of own.all(u.id).slice(-12)) due.run(`${ymd} ${pad(between(10, 18))}:${pick(['00', '30'])}:00`, pick(COMMENTS), l.id);
+}
+// what the day leaves behind: call steps, missed calls to return, the CRM and recording queues
+function after() {
+  const { trace } = require('../../server/trace'), causes = require('../../server/telephony/causes'), cb = require('../../server/callbacks');
+  const CODE = { no_answer: [18, 19, 20], busy: [17], rejected: [21], invalid_number: [1, 28], network_failure: [34, 38] };
+  const rows = db.prepare('SELECT c.*,u.name agent,l.name lead_name,l.crm_lead_id,k.name campaign FROM calls c LEFT JOIN users u ON u.id=c.user_id JOIN leads l ON l.id=c.lead_id LEFT JOIN campaigns k ON k.id=c.campaign_id ORDER BY c.start').all(); let i = 0, w = 0;
+  const outbox = db.prepare('INSERT INTO crm_outbox(call_id,crm_lead_id,author_user_id,body,state,attempts,last_error,crm_call_log_id,created_at,synced_at) VALUES(?,?,?,?,?,?,?,?,?,?)'), upload = db.prepare('INSERT INTO recording_uploads(call_id,state,attempts,bytes,last_error,updated_at) VALUES(?,?,?,?,?,?)');
+  const connected = rows.filter(c => c.result === 'connected').length;
+  for (const c of rows) {
+    const inbound = c.direction === 'in', ok = c.result === 'connected', add = (ts, type, detail) => trace(c.id, type, detail, { ts: Math.round(ts) }), code = CODE[c.result] ? pick(CODE[c.result]) : null, why = code ? causes.describe(code) : '';
+    if (code) db.prepare('UPDATE calls SET hangup_cause=?, result_detail=? WHERE id=?').run(code, why, c.id);
+    add(c.start, 'created', inbound ? 'Incoming call' : 'Agent clicked Call'); add(c.start + 40, 'port_selected', 'SIM ' + +c.port.slice(-2));
+    if (inbound) { add(c.start + 90, 'queued', c.campaign); if (c.user_id) add(c.start + 1200, 'offered', c.agent); if (ok) add(c.connect, 'answered_by_agent', c.agent); else add(c.end - 200, c.result === 'missed' ? 'agent_missed' : 'abandoned', c.result === 'missed' ? c.agent : 'Patient hung up while waiting'); }
+    else { add(c.start + 300, 'agent_leg_ringing', c.agent); add(c.start + 1500, 'agent_leg_answered', c.agent); add(c.start + 1700, 'customer_dialing', 'SIM ' + +c.port.slice(-2)); if (!['invalid_number', 'network_failure'].includes(c.result)) add(c.start + 4200, 'customer_ringing'); if (ok) add(c.connect, 'customer_answered'); }
+    if (ok) { add(c.connect + 120, 'bridged'); add(c.connect + 200, 'recording_started'); if (c.hold_sec) { const x = c.connect + c.talk_sec * 400; add(x, 'hold'); add(x + c.hold_sec * 1000, 'unhold'); } }
+    add(c.end, 'hangup', ok ? (c.hangup_by === 'agent' ? 'Agent ended the call' : 'Patient ended the call') : why);
+    if (!ok && inbound) { const id = cb.missed({ id: c.id, phone: c.phone, campaignId: c.campaign_id, lead: { id: c.lead_id } }); add(c.end + 60, 'callback_created'); db.prepare('UPDATE callbacks SET first_missed_at=COALESCE(NULLIF(first_missed_at,last_missed_at),?), last_missed_at=? WHERE id=?').run(c.start, c.start, id); if (rnd() < 0.25) cb.attempt(c.phone); else if (rnd() < 0.15) cb.reached(c.phone, c.user_id); }
+    if (!ok) continue; const left = connected - i++, r = rnd();
+    upload.run(c.id, left === 1 ? 'converting' : left === 2 ? 'uploading' : left < 6 ? 'pending' : r < 0.015 ? 'failed' : 'done', r < 0.015 ? 10 : 1, c.talk_sec * 4000, left > 5 && r < 0.015 ? 'S3 answered 503' : null, c.end + 20000);
+    if (c.crm_state === 'missing') continue; add(c.wrap_end, 'wrapup_saved', c.agent); add(c.wrap_end + 80, 'crm_queued');
+    const st = left < 4 ? 'pending' : r < 0.02 ? 'failed' : r < 0.035 ? 'blocked' : 'synced', no = st === 'synced' ? 880000 + ++w : null; if (no) add(c.wrap_end + 2400, 'crm_synced');
+    outbox.run(c.id, c.crm_lead_id || null, c.user_id, JSON.stringify({ connection_status: 'connected', call_summary: c.comment, call_duration: c.talk_sec, lead_status: c.status_id, ...(c.followup ? { followup_date: c.followup.replace(' ', 'T') + '+05:30' } : {}) }), st, st === 'pending' ? 0 : 1, st === 'failed' ? 'The follow-up date is too far ahead for this grade' : st === 'blocked' ? 'This patient is not in the CRM yet' : null, no, c.wrap_end, no ? c.wrap_end + 2400 : null);
+    db.prepare('UPDATE calls SET crm_state=?, crm_call_log_id=? WHERE id=?').run({ pending: 'queued', failed: 'failed', blocked: 'local', synced: 'written' }[st], no, c.id);
+  }
 }
 module.exports = { seed };

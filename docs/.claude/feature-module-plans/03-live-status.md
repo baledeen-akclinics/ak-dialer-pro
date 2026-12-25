@@ -181,3 +181,9 @@ Q3 idle threshold (default 5 min) · **CONFIRM** offline-to-logout time (brief s
 **CONFIRM** which break reasons are "approved" and their minutes (today's defaults in `db.js` `breaks`) ·
 Should managers be able to set thresholds per team? (default: no, global settings) · G-13 live status inside the
 CRM (optional; `/api/ext/agents` covers it).
+
+## 14. Progress
+**2026-12-24: built with Module 2, checked on the simulator only.**
+- **Built:** Idle and Offline, 60 s sign-out, today's numbers (read from the records, cached 5 s), stored alerts with "Seen", who forced a state change (`by_user_id`), break warnings, lost-connection banner, Live Board (`public/live-board.js`), `/api/live/board|summary`, `/api/alerts`, `/api/ext/agents` (off without a key).
+- **Different from the plan:** alerts carry the agent, and the viewer's scope decides who sees them, so `team_manager_id` is not stored.
+- **Not built:** delta updates for large floors, grid/list switch, call markers on the time line, last 10 calls in the side panel, one-row-per-manager view, thresholds per team.
