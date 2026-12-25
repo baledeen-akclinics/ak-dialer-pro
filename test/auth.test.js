@@ -8,14 +8,20 @@ const auth = require('../server/auth');
 const users = require('../server/users');
 
 // a stand-in for the CRM that follows CRM_API_v1: envelope, 401 for a bad password, refresh tokens that rotate
-const crm = { calls: [], mode: 'ok', refresh: new Map(), n: 0, people: { 'one@example.com': { id: 501, name: 'Agent One' }, 'two@example.com': { id: 502, name: 'Agent Two' }, 'ghost@example.com': { id: 599, name: 'Not In Dialer' } } };
+const crm = { calls: [], mode: 'ok', refresh: new Map(), n: 0, people: { 'one@example.com': { id: 501, name: 'Agent One' }, 'two@example.com': { id: 502, name: 'Agent Two' }, 'ghost@example.com': { id: 599, name: 'Not In Dialer' }, 'new@example.com': { id: 601, name: 'New Caller', roles: ['Telecaller'] }, 'boss@example.com': { id: 602, name: 'CRM Admin', roles: ['Admin'] } } };
 const issue = email => { const t = { access_token: 'acc-' + ++crm.n, refresh_token: 'ref-' + crm.n, token_type: 'Bearer', expires_in: 3600 }; crm.refresh.set(t.refresh_token, email); return t; };
 const server = http.createServer(async (req, res) => {
   let raw = ''; for await (const c of req) raw += c; const b = raw ? JSON.parse(raw) : {}; crm.calls.push(req.url);
   const out = (code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message: '', data })); };
   if (crm.mode === '500') return out(500); if (crm.mode === '429') return out(429);
-  if (req.url === '/auth/login') { const p = crm.people[b.email]; return p && b.password === 'crm-pass' ? out(200, { ...issue(b.email), user: { ...p, email: b.email, is_active: true, roles: [] } }) : out(401); }
+  if (req.url === '/auth/login') { const p = crm.people[b.email]; return p && b.password === 'crm-pass' ? out(200, { ...issue(b.email), user: { roles: [], ...p, email: b.email, is_active: true } }) : out(401); }
   if (req.url === '/auth/refresh') { await new Promise(r => setTimeout(r, 30)); const e = crm.refresh.get(b.refresh_token); if (!e) return out(401); crm.refresh.delete(b.refresh_token); return out(200, issue(e)); }
+  if (req.url === '/auth/me') {
+    if (crm.me === 'cut') return req.socket.destroy();
+    if (crm.me === '401once') { crm.me = 'ok'; return out(401); }
+    if (crm.me && crm.me !== 'ok') return out(+crm.me);
+    return out(200, { user: { id: 501, name: 'Agent One' } });
+  }
   out(200, {});
 });
 const admin = db.prepare("SELECT * FROM users WHERE username='admin'").get();
@@ -89,6 +95,29 @@ test('an expired session ends, but never during a call', async () => {
   const s = await signIn('one@example.com', 'crm-pass'); db.prepare('UPDATE sessions SET expires_at=1 WHERE token=?').run(s.token);
   auth.hooks.isBusy = () => true; assert.ok(auth.sessionUser(s.token)); assert.throws(() => auth.logout(s.token), refused(409));
   auth.hooks.isBusy = () => false; assert.equal(auth.sessionUser(s.token), null);
+});
+
+test('a CRM Telecaller new to the dialer is added as an agent; a CRM admin is not added', async () => {
+  const s = await signIn('new@example.com', 'crm-pass'); const u = byEmail('new@example.com');
+  assert.equal(s.user.id, u.id); assert.equal(u.role, 'agent'); assert.equal(u.crm_user_id, 601); assert.equal(u.auth_source, 'crm');
+  assert.equal(s.crm.status, true); assert.match(s.crm.data.access_token, /^acc-/);   // the CRM's answer, as it came
+  await assert.rejects(signIn('boss@example.com', 'crm-pass'), e => e.code === 403 && /not set up/.test(e.message));
+});
+
+test('a CRM call: the answer as it came, one retry after a 401, a plain message for each failure, a log line', async () => {
+  const id = (await signIn('two@example.com', 'crm-pass', 'me')).user.id; db.prepare('DELETE FROM crm_api_log').run();
+  crm.me = 'ok'; assert.deepEqual((await auth.crmCall(id, 'GET', '/auth/me')).data.user, { id: 501, name: 'Agent One' });
+  crm.me = '401once'; crm.calls.length = 0; assert.equal((await auth.crmCall(id, 'GET', '/auth/me')).status, true);
+  assert.deepEqual(crm.calls, ['/auth/me', '/auth/refresh', '/auth/me']);
+  for (const [m, code] of [['403', 403], ['404', 404], ['422', 422], ['429', 429], ['500', 502], ['cut', 503]]) {
+    crm.me = m; await assert.rejects(auth.crmCall(id, 'GET', '/auth/me'), e => e.code === code && e.message.length > 5, `CRM ${m}`);
+  }
+  crm.me = '500'; await assert.rejects(auth.crmCall(id, 'GET', '/auth/me'), e => e.crm && e.crm.code === 500);   // the CRM's body rides along
+  crm.me = '401'; await assert.rejects(auth.crmCall(id, 'GET', '/auth/me'), refused(401));
+  assert.equal(db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id), undefined);   // refused twice: sign in again
+  const log = db.prepare('SELECT * FROM crm_api_log ORDER BY id').all();
+  assert.ok(log.length >= 10 && log.every(l => l.path === '/auth/me')); assert.ok(!JSON.stringify(log).includes('acc-'));
+  crm.me = 'ok';
 });
 
 test('without the secret key CRM sign-in is refused, not stored in the clear', async () => {

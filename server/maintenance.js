@@ -40,6 +40,7 @@ async function nightly() {
       }
     }
     require('./trace').purge(Date.now() - 180 * 86400000); db.prepare('DELETE FROM alerts WHERE ts<?').run(Date.now() - 180 * 86400000);
+    db.prepare('DELETE FROM crm_api_log WHERE ts<?').run(Date.now() - 30 * 86400000);   // CRM API calls: 30 days is enough to debug
     db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
   } catch (e) { console.error('[maintenance]', e.message); }
   if (errors) console.error(`[maintenance] ${errors} recording file(s) could not be changed, e.g. ${firstError} — see the Troubleshooting Guide, Recordings`);

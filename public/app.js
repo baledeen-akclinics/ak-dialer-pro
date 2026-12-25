@@ -17,7 +17,8 @@ const isCaller = u => !!u && ['agent', 'manager'].includes(u.role);          // 
 // ---------------- utilities ----------------
 async function api(path, opts = {}) {
   const r = await fetch(path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin' });
-  if (r.status === 401 && !path.endsWith('/login')) { showLogin(); throw new Error('Please sign in'); }
+  // a 401 from a CRM call (opts.crm) means the CRM token, not the dialer session: the screen stays, the error is shown
+  if (r.status === 401 && !path.endsWith('/login') && !opts.crm) { showLogin(); throw new Error('Please sign in'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
   return j;
@@ -108,6 +109,18 @@ const ICON = {
 Object.assign(ICON, { userwise: '<rect x="3" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M5.5 7h2M16.5 7h2"/>', mymsgs: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/>', messages: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/>' });
 ICON.org = '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>';
 const ROLE_NAME = { admin: 'Administrator', supervisor: 'Supervisor', manager: 'Manager', qa: 'Quality Analyst', agent: 'Telecaller' };
+// CRM GET /auth/me (through /api/crm/me): does the CRM still accept this user's token? Never blocks the home screen.
+async function checkCrm() {
+  const dot = $('#crmDot');
+  try {
+    const r = await api('/api/crm/me', { crm: true }); const cu = (r.data && (r.data.user || r.data)) || {};
+    if (dot) { dot.style.display = 'none'; }
+    const chip = document.querySelector('.chip.user'); if (chip) chip.title = 'Connected to the CRM as ' + (cu.name || cu.email || ME.name);
+  } catch (e) {
+    if (dot) { dot.style.display = ''; dot.title = 'CRM: ' + e.message; }
+    toast('⚠ CRM: ' + e.message, 6000);
+  }
+}
 async function boot() {
   try { CFG = await api('/api/me'); } catch (e) { return showLogin(); }
   ME = CFG.user;
@@ -119,13 +132,14 @@ async function boot() {
     <div class="sfoot">v${esc(CFG.version)} · ${CFG.driver === 'simulator' ? 'Simulator' : 'Live'}</div></aside>
     <header class="top"><button class="pin" title="Pin menu" onclick="pinMenu()">❯</button>
       <div class="chip time"><div><b id="clock"></b><small id="cdate"></small></div></div>
-      <div class="chip user"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg><div><b>${esc(ME.name)}</b> <em>- ${ROLE_NAME[ME.role]}</em><small>${esc(CFG.company)} Pvt. Ltd. · ${esc(ME.team || 'AK Dialer Pro')}${CFG.manager ? ' · reports to ' + esc(CFG.manager.name) : ''}</small></div>${CFG.crmLinked ? '' : '<span class="dot" style="background:var(--danger)" title="Not connected to the CRM. Sign out and in again to keep saving to the CRM."></span>'}</div>
+      <div class="chip user"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg><div><b>${esc(ME.name)}</b> <em>- ${ROLE_NAME[ME.role]}</em><small>${esc(CFG.company)} Pvt. Ltd. · ${esc(ME.team || 'AK Dialer Pro')}${CFG.manager ? ' · reports to ' + esc(CFG.manager.name) : ''}</small></div><span class="dot" id="crmDot" style="background:var(--danger);${CFG.crmLinked ? 'display:none' : ''}" title="Not connected to the CRM. Sign out and in again to keep saving to the CRM."></span></div>
       <div class="hright"><span class="btn ${CFG.driver === 'simulator' ? 'info' : 'good'} sm" title="Telephony mode">${CFG.driver === 'simulator' ? '◎ Simulator' : '● Live calls'}</span>
       ${can('live.view') ? '<span class="bell" title="Alerts">🔔<b id="bellN" style="display:none"></b></span>' : ''}${isCaller(ME) && CFG.waTarget !== 'desktop' ? `<button class="btn sm wa" id="waDockBtn" onclick="waDock()" title="Open your WhatsApp beside the dialer">🟢 My WhatsApp${CFG.waNumber ? ' · ' + esc(CFG.waNumber.slice(-4)) : ''}</button>` : ''}
       ${ME.auth_source === 'local' ? '<button class="btn sm" onclick="changePassword()" title="Change password">🔑 Password</button>' : ''}<button class="btn sm bad" onclick="signOut()">Sign out</button><div class="avatar" title="${esc(ME.name)}">${esc(initials)}</div></div></header>
     <main><div class="ptitle"><div><h1 id="ptT"></h1><div class="bc"><span>Home</span><i></i><b id="ptB" style="font-weight:500"></b></div></div><div class="r" id="ptR"></div></div><div id="main"></div></main>
     <footer class="foot">${new Date().getFullYear()} © <b>AK Clinics</b> · AK Dialer Pro ${esc(CFG.version)} · Calls are recorded for quality and training${isCaller(ME) && CFG.activity && CFG.activity.enabled ? ' · PC activity (app and website time) is tracked as per company policy <span id="actBadge"></span>' : ''}</footer></div>`;
   if (ME.must_change) changePassword(true);
+  if (ME.auth_source === 'crm' && CFG.crmLinked) checkCrm();
   if (CFG.waKey) { document.documentElement.dataset.akdWaKey = CFG.waKey; document.documentElement.dataset.akdWaUser = ME.name; document.documentElement.dataset.akdWaServer = location.origin; } else { delete document.documentElement.dataset.akdWaKey; }
   if (ME.role !== 'agent') { USERS = await api('/api/people').catch(() => []); }
   ES = new EventSource('/api/stream'); ES.addEventListener('signedout', () => showLogin('You have been signed out. Please sign in again.')); ES.onmessage = e => { SNAP = JSON.parse(e.data); live(); const b = $('#bellN'); if (b && SNAP.alerts) { const n = SNAP.alerts.filter(a => Date.now() - a.ts < 900000).length; b.style.display = n ? '' : 'none'; b.textContent = n > 99 ? '99+' : n; } if (SNAP.msgUnread !== undefined) { const nb = document.querySelector('#nav a[data-r="mymsgs"]'); if (nb) { let x = nb.querySelector('.nb'); if (!x) { x = document.createElement('b'); x.className = 'nb'; nb.appendChild(x); } x.textContent = SNAP.msgUnread; x.style.display = SNAP.msgUnread ? '' : 'none'; } } };

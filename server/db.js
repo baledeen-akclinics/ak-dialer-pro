@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS qa_reviews(id INTEGER PRIMARY KEY, call_id TEXT, agen
 CREATE TABLE IF NOT EXISTS crm_log(id INTEGER PRIMARY KEY, call_id TEXT, ts INTEGER, mode TEXT, statements TEXT, status TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, detail TEXT, ts INTEGER);
+CREATE TABLE IF NOT EXISTS crm_api_log(id INTEGER PRIMARY KEY, ts INTEGER, user_id INTEGER, method TEXT, path TEXT, status INTEGER, ms INTEGER, error TEXT);
+CREATE INDEX IF NOT EXISTS ix_crmlog_ts ON crm_api_log(ts);
 CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, to_user INTEGER, from_user INTEGER, text TEXT, ts INTEGER, read INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_calls_camp ON calls(campaign_id,start);
 CREATE INDEX IF NOT EXISTS ix_calls_lead ON calls(lead_id);

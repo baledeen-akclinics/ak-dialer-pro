@@ -163,6 +163,11 @@ async function api(req, res, url) {
   const within = id => { if (!inScope(u, id)) throw new HttpError(403, 'Not in your team'); };
   // reports: limit every query to the viewer's people (the client can never set scope itself)
   delete Q.scope; if (u.role !== 'admin') Q.scope = [...scopeOf(u)];
+  // CRM: GET /auth/me — who the CRM says this user is; checks the stored CRM token works (home screen, after sign-in)
+  if (p === '/api/crm/me' && M === 'GET') {
+    if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM');
+    return ok(res, await auth.crmCall(u.id, 'GET', '/auth/me'));
+  }
   if (p === '/api/me') return ok(res, { waKey: isCaller(u.role) ? wa.keyFor(u.id) : undefined, waCfg: wa.config(), perms: permsOf(u), scopeCount: scopeOf(u).size, crmLinked: auth.crmLinked(u), manager: u.reports_to ? db.prepare('SELECT id, name FROM users WHERE id=?').get(u.reports_to) : null, intl: can(u, 'call.intl') ? gsm.intlFree() : undefined, activity: activity.config(), waNumber: (db.prepare('SELECT wa_number FROM users WHERE id=?').get(u.id) || {}).wa_number || null, waTarget: msg.S('wa_click_target'), user: u, company: getSetting('company'), version: VERSION, teams: users.teamsOf(u), breaks: JSON.parse(getSetting('breaks')), qaForm: JSON.parse(getSetting('qa_form')), driver: engine.driver.status().driver, recordingNotice: getSetting('recording_notice'), campaigns: isCaller(u.role) ? engine.agentCampaigns(engine.agents.get(u.id)).map(c => ({ id: c.id, name: c.name, type: c.type, status: c.status })) : undefined });
   if (p === '/api/signout' && M === 'POST') { auth.logout(tokenOf(req)); return send(res, 200, { ok: true }, undefined, { 'Set-Cookie': sessionCookie(req, '', 0) }); }
   if (p === '/api/password' && M === 'POST') {
@@ -586,7 +591,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': f.endsWith('.html') ? 'no-store' : 'max-age=300' });
     fs.createReadStream(f).pipe(res);
   } catch (e) {
-    if (e instanceof HttpError) { if (!res.headersSent) fail(res, e.code, e.message); return; }
+    if (e instanceof HttpError) { if (!res.headersSent) send(res, e.code, Object.assign({}, e.crm || {}, { error: e.message })); return; }   // e.crm: the CRM's own answer, for the dev tools
     // a plain Error is a refused action ("You must be Ready"): one line; anything else is a fault: full detail
     if (e && e.constructor === Error) console.warn(`[${new Date().toISOString()}] refused ${req.method} ${url.pathname}: ${e.message}`); else console.error(e);
     if (!res.headersSent) fail(res, 400, e && e.constructor === Error ? e.message : 'Something went wrong. Please try again.');

@@ -64,6 +64,46 @@ async function refresh(userId, row) {
   throw new HttpError(503, 'CRM is not reachable');
 }
 
+// ---------------- CRM API calls made for a signed-in user (shared by every screen) ----------------
+// One place for: the user's token (refreshed when needed), one retry after a 401, a log line per call, and a plain
+// message for each kind of failure. Returns the CRM's body as it came; throws HttpError with that body attached
+// (e.crm), so the dialer's API can pass the CRM's own answer to the browser even when it is an error.
+const logCall = db.prepare('INSERT INTO crm_api_log(ts,user_id,method,path,status,ms,error) VALUES(?,?,?,?,?,?,?)');
+function record(userId, method, path, status, ms, error) {
+  const p = path.replace(/\?.*$/, '').replace(/\d{8,}/g, '…');   // no query strings (phone numbers) in the log
+  try { logCall.run(Date.now(), userId || null, method, p, status, ms, error ? String(error).slice(0, 300) : null); } catch (e) { /* a lost log line must never stop the screen */ }
+  console.log(`[crm] ${method} ${p} → ${status || 'no answer'} in ${ms} ms${error ? ' — ' + error : ''}`);
+}
+function crmMessage(r) {
+  const b = r.body, f = b && (b.fields_error || b.errors);
+  const fields = f && typeof f === 'object' ? Object.values(f).flat().filter(x => typeof x === 'string').join(' ') : '';
+  if (r.status === 0) return [503, 'CRM is not reachable — check the internet connection and try again'];
+  if (r.status === 401) return [401, 'Your CRM sign-in has expired — sign out and sign in again'];
+  if (r.status === 403) return [403, 'The CRM does not allow this for your account'];
+  if (r.status === 404) return [404, (b && b.message) || 'Not found in the CRM'];
+  if (r.status === 422) return [422, fields || (b && b.message) || 'The CRM did not accept these details'];
+  if (r.status === 429) return [429, 'The CRM is getting too many requests — wait a minute and try again'];
+  if (r.status >= 500) return [502, 'The CRM had a problem — try again in a minute'];
+  return [502, (b && b.message) || 'The CRM did not answer as expected'];   // e.g. 200 with status:false, or no JSON
+}
+async function crmCall(userId, method, path, opts = {}) {
+  let token = await crmToken(userId), t = Date.now();
+  let r = await crmRequest(method, path, Object.assign({}, opts, { token }));
+  if (r.status === 401) {   // token revoked or expired early: refresh once and try again
+    record(userId, method, path, 401, Date.now() - t, 'token refused, refreshing');
+    const row = tokenRow(userId); if (!row) throw new HttpError(401, 'Sign in again to keep using the CRM');
+    if (!refreshing.has(userId)) refreshing.set(userId, refresh(userId, row).finally(() => refreshing.delete(userId)));
+    token = await refreshing.get(userId); t = Date.now();
+    r = await crmRequest(method, path, Object.assign({}, opts, { token }));
+    if (r.status === 401) dropTokens(userId);
+  }
+  const good = r.status >= 200 && r.status < 300 && r.body && r.body.status === true;
+  const [code, msg] = good ? [] : crmMessage(r);
+  record(userId, method, path, r.status, Date.now() - t, good ? null : (r.error || msg));
+  if (good) return r.body;
+  const e = new HttpError(code, msg); e.crm = r.body; throw e;
+}
+
 // ---------------- failed-attempt limit (in the database, so a restart does not reset it) ----------------
 function assertNotLocked(key) {
   const a = db.prepare('SELECT * FROM login_attempts WHERE key=?').get(key); const left = a && a.locked_until ? a.locked_until - Date.now() : 0;
@@ -188,4 +228,4 @@ function housekeeping() {
 }
 const crmLinked = u => u.auth_source !== 'crm' || !!tokenRow(u.id);
 
-module.exports = { login, logout, logoutAll, sessionUser, touch, crmToken, crmRequest, crmLinked, dropTokens, housekeeping, hooks, secretKey, crmBase };
+module.exports = { login, logout, logoutAll, sessionUser, touch, crmToken, crmRequest, crmCall, crmLinked, dropTokens, housekeeping, hooks, secretKey, crmBase };
