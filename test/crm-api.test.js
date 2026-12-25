@@ -16,6 +16,7 @@ const STATUSES = [
 const crm = { calls: [], statuses: 'ok', procs: 'ok', countries: 'ok', auth: {} };
 const COUNTRIES = [{ name: 'United Arab Emirates (UAE)', country_code: '+971', max_phone_length: 9 }, { name: 'Qatar', country_code: '+974', max_phone_length: 8 }, { name: 'United States', country_code: '+1', max_phone_length: 10 }];
 const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Treatment' }];
+const DUMP1 = [{ id: 55, name: 'Patient', mobile: '98781*****', followup_date: '2026-12-25T10:00:00+05:30', lead_status: { id: 3, name: 'Grade 2: (Contact in Future)' }, called_today: false }];
 const server = http.createServer(async (req, res) => {
   for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
@@ -27,6 +28,11 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url === '/procedure-categories') return crm.procs === 'ok' ? out(200, { procedure_categories: PROCS }, 'Procedure categories retrieved successfully.') : out(+crm.procs);
   if (req.url === '/countries') return crm.countries === 'ok' ? out(200, { countries: COUNTRIES }, 'Countries retrieved successfully.') : out(+crm.countries);
+  if (req.url.startsWith('/leads/today-calling/dump-1')) {
+    if (crm.dump1 === 'odd') return out(200, { rows: [] });
+    if (crm.dump1 && crm.dump1 !== 'ok') return out(+crm.dump1);
+    return out(200, { leads: DUMP1, meta: { total: 1, filtered: 1, page: 1, per_page: 100, last_page: 1 } }, 'Dump 1 leads retrieved successfully.');
+  }
   out(404);
 });
 let userId;
@@ -78,4 +84,16 @@ test('countries: public, kept 10 minutes; an international number must fit its c
   assert.equal(crmApi.intlProblem('8801712345678999'), null);                     // a code the CRM does not list: not blocked
   crmApi._cache.delete('/countries'); crm.countries = '500';
   await assert.rejects(crmApi.countries(userId), e => e.code === 502 && !!e.crm); crm.countries = 'ok';
+});
+
+test('today calling (dump 1): the caller\'s token, known filters passed on, the answer as it came; failures are plain', async () => {
+  crm.calls.length = 0; crm.dump1 = 'ok';
+  const r = await crmApi.dump1(userId, { per_page: 100, sort_by: 'priority', q: ' ravi ', lead_owner_id: 9, phone: '9876543210', scope: [1, 2] });
+  assert.equal(r.message, 'Dump 1 leads retrieved successfully.'); assert.deepEqual(r.data.leads, DUMP1);
+  const url = crm.calls.find(c => c.startsWith('/leads/today-calling/dump-1'));
+  assert.equal(url, '/leads/today-calling/dump-1?per_page=100&sort_by=priority&q=ravi');   // no owner, phone or scope from the browser
+  assert.match(crm.auth[url], /^Bearer /);
+  await crmApi.dump1(userId); assert.equal(crm.calls.filter(c => c.startsWith('/leads/today-calling')).length, 2);   // never cached
+  for (const [m, code] of [['403', 403], ['422', 422], ['odd', 502]]) { crm.dump1 = m; await assert.rejects(crmApi.dump1(userId), e => e.code === code && !!e.crm, m); }
+  crm.dump1 = 'ok';
 });

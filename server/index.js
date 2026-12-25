@@ -178,6 +178,12 @@ async function api(req, res, url) {
   if (p === '/api/crm/procedure-categories' && M === 'GET') return ok(res, await crmApi.procedureCategories(u.id));
   // CRM: GET /countries — dial codes and the longest phone number per country, for the international call box
   if (p === '/api/crm/countries' && M === 'GET') return ok(res, await crmApi.countries(u.id));
+  // CRM: GET /leads/today-calling/dump-1 — the signed-in caller's own Today Calling queue, filters passed through
+  if (p === '/api/crm/dump-1' && M === 'GET') {
+    if (!isCaller(u.role)) return fail(res, 403, 'Only callers have a Today Calling list');
+    if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM');
+    return ok(res, await crmApi.dump1(u.id, Q));
+  }
   if (p === '/api/me') return ok(res, { waKey: isCaller(u.role) ? wa.keyFor(u.id) : undefined, waCfg: wa.config(), perms: permsOf(u), scopeCount: scopeOf(u).size, crmLinked: auth.crmLinked(u), manager: u.reports_to ? db.prepare('SELECT id, name FROM users WHERE id=?').get(u.reports_to) : null, intl: can(u, 'call.intl') ? gsm.intlFree() : undefined, activity: activity.config(), waNumber: (db.prepare('SELECT wa_number FROM users WHERE id=?').get(u.id) || {}).wa_number || null, waTarget: msg.S('wa_click_target'), user: u, company: getSetting('company'), version: VERSION, teams: users.teamsOf(u), breaks: JSON.parse(getSetting('breaks')), qaForm: JSON.parse(getSetting('qa_form')), driver: engine.driver.status().driver, recordingNotice: getSetting('recording_notice'), campaigns: isCaller(u.role) ? engine.agentCampaigns(engine.agents.get(u.id)).map(c => ({ id: c.id, name: c.name, type: c.type, status: c.status })) : undefined });
   if (p === '/api/signout' && M === 'POST') { auth.logout(tokenOf(req)); return send(res, 200, { ok: true }, undefined, { 'Set-Cookie': sessionCookie(req, '', 0) }); }
   if (p === '/api/password' && M === 'POST') {

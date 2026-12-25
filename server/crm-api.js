@@ -66,4 +66,18 @@ function intlProblem(num) {
   return rest > hit.max_phone_length ? `${hit.name} numbers have at most ${hit.max_phone_length} digits after +${hit.cc} — this one has ${rest}` : null;
 }
 
-module.exports = { leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };
+// GET /leads/today-calling/dump-1 → { status, code, message, data: { leads: [Dump1LeadItem], meta: { total, filtered, page, per_page, last_page } } }
+// The signed-in user's own Today Calling queue, by the CRM's rules. Not cached: it changes with every call.
+const DUMP1_FILTERS = ['page', 'per_page', 'lead_status_id', 'procedure_category_id', 'call_status', 'sort_by', 'followup_date_from', 'followup_date_to', 'created_at_from', 'created_at_to', 'q'];
+async function dump1(userId, query = {}) {
+  const qs = new URLSearchParams();
+  for (const k of DUMP1_FILTERS) { const v = query[k]; if (v !== undefined && v !== null && String(v).trim() !== '') qs.set(k, String(v).trim().slice(0, 100)); }
+  const body = await auth.crmCall(userId, 'GET', '/leads/today-calling/dump-1' + (qs.size ? '?' + qs : ''), { timeout: 15000 });
+  const d = body && body.data;
+  if (!d || !Array.isArray(d.leads) || !d.leads.every(l => Number.isInteger(l.id))) {
+    const e = new HttpError(502, 'The CRM sent the Today Calling list in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  return body;
+}
+
+module.exports = { dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };
