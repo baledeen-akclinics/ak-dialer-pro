@@ -61,6 +61,7 @@ auth.hooks.onEnd = (id, why) => {
   const a = engine.agents.get(+id); if (why === 'replaced' || !a || a.bot || a.callId || a.state === S.OFF) return;
   if (!db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(id)) engine.logout(+id);
 };
+auth.hooks.onCreated = () => { require('./scope').changed(); engine.loadAgents(); };   // a CRM sign-in added a user: give them a seat
 const sessionCookie = (req, value, maxAge) => `akd=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${getSetting('cookie_secure') === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
 // a caller may open a lead of their own, the one on their line, and any they have already spoken to
 function mayOpenLead(u, lead) {
@@ -137,7 +138,9 @@ async function api(req, res, url) {
   if (p === '/api/login' && M === 'POST') {
     const b = await body(req);
     const s = await auth.login({ login: b.login ?? b.username, password: b.password, ip: req.socket.remoteAddress || '', ua: req.headers['user-agent'] || '' }); const u = s.user;
-    return send(res, 200, { ok: true, user: { id: u.id, username: u.username, name: u.name, role: u.role, team: u.team, reports_to: u.reports_to, must_change: u.must_change } }, undefined, { 'Set-Cookie': sessionCookie(req, s.token, s.maxAge) });
+    // CRM sign-in: the CRM's login response is passed through as it came (status, code, message, data with tokens),
+    // so it can be read in the browser's dev tools; ok and user are the dialer's own fields
+    return send(res, 200, { ...(s.crm || {}), ok: true, user: { id: u.id, username: u.username, name: u.name, role: u.role, team: u.team, reports_to: u.reports_to, must_change: u.must_change } }, undefined, { 'Set-Cookie': sessionCookie(req, s.token, s.maxAge) });
   }
   if (p === '/api/wa-counter') {   // "AK WhatsApp Counter" extension on agent PCs — key-protected, numbers only
     if (M === 'OPTIONS') return send(res, 204, '', 'text/plain', { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST' });

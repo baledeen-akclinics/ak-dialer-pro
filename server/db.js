@@ -82,6 +82,8 @@ const DEFAULT_SETTINGS = {
   // sign-in (server/auth.js)
   auth_mode: 'crm_then_local',               // crm_then_local | local_only
   session_max_hours: '24', session_idle_min: '720', break_glass_users: 'admin', single_session_roles: 'agent,manager', cookie_secure: '0',
+  crm_auto_provision: '1',                   // 1 = a CRM user with a mapped role is added on their first sign-in
+  crm_role_map: JSON.stringify({ 'Telecaller': 'agent', 'Team Leader': 'manager', 'Floor Supervisor': 'supervisor', 'Quality': 'qa' }),
   crm_mode: 'dry_run',                       // off | dry_run | live
   crm_host: '', crm_port: '3306', crm_user: '', crm_pass: '', crm_db: 'intelli_akcrm_laravel',
   idle_threshold_min: '5', offline_logout_sec: '60',   // live status (server/live.js)

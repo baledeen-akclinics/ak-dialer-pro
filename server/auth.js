@@ -12,7 +12,7 @@ const list = k => String(getSetting(k) || '').split(',').map(s => s.trim().toLow
 const USER_COLS = 'id,username,email,name,role,reports_to,team,extension,crm_user_id,auth_source,must_change,active,is_tl';
 
 // set by the server: isBusy(userId) = the seat is on a call; onEnd(userId) = sessions of this user were closed
-const hooks = { isBusy: () => false, onEnd: () => {} };
+const hooks = { isBusy: () => false, onEnd: () => {}, onCreated: () => {} };   // onCreated(userId): a CRM sign-in added a user
 
 // ---------------- CRM REST client ----------------
 // passwords and tokens go over this link, so plain http is accepted only for a CRM on this same computer (tests)
@@ -113,13 +113,33 @@ async function login({ login: name, password, ip = '', ua = '' }) {
   uncountFailure(key);
   const email = String(cu.email || '').trim().toLowerCase();
   const me = db.prepare("SELECT * FROM users WHERE crm_user_id=? AND auth_source='crm'").get(+cu.id)
-    || db.prepare("SELECT * FROM users WHERE email=? AND crm_user_id IS NULL AND auth_source='crm'").get(email);
+    || db.prepare("SELECT * FROM users WHERE email=? AND crm_user_id IS NULL AND auth_source='crm'").get(email)
+    || provision(cu, email);
   if (!me) throw new HttpError(403, 'Your CRM account is not set up in the dialer — ask your admin');
   if (!me.active || cu.is_active === false) throw new HttpError(403, 'Account disabled');
   const taken = email && db.prepare('SELECT 1 FROM users WHERE (email=? OR username=?) AND id<>?').get(email, email, me.id);
   db.prepare('UPDATE users SET crm_user_id=?, name=?, email=?, updated_at=? WHERE id=?').run(+cu.id, String(cu.name || me.name), email && !taken ? email : me.email, Date.now(), me.id);
   saveTokens(me.id, d);
-  return open(me, 'crm', { key, ip, ua });
+  return Object.assign(open(me, 'crm', { key, ip, ua }), { crm: r.body });   // the CRM's answer as it came, shown to the browser for debugging
+}
+// First CRM sign-in of someone the dialer does not know yet: add them with the role their CRM role maps to
+// (setting crm_role_map). Admin is never given this way: an existing admin sets that role on the Users page.
+function crmRole(cu) {
+  let map = {}; try { map = JSON.parse(getSetting('crm_role_map') || '{}'); } catch (e) { /* bad JSON: nothing maps */ }
+  const norm = Object.fromEntries(Object.entries(map).map(([k, v]) => [k.trim().toLowerCase(), v]));
+  const names = (Array.isArray(cu.roles) ? cu.roles : []).map(r => String((r && r.name) || r).trim().toLowerCase());
+  const RANK = { agent: 1, qa: 1, manager: 2, supervisor: 3 };   // several CRM roles: the highest one wins
+  return names.map(n => norm[n]).filter(r => RANK[r]).sort((a, b) => RANK[b] - RANK[a])[0] || null;
+}
+function provision(cu, email) {
+  if (getSetting('crm_auto_provision') !== '1' || !email) return null;
+  const role = crmRole(cu); if (!role) return null;
+  if (db.prepare('SELECT 1 FROM users WHERE username=? OR email=? OR crm_user_id=?').get(email, email, +cu.id)) return null;   // a local account owns it: the admin links it
+  const id = Number(db.prepare(`INSERT INTO users(username,email,name,role,is_tl,crm_user_id,auth_source,pass_hash,must_change,active,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,'crm',NULL,0,1,?,?)`).run(email, email, String(cu.name || email).slice(0, 120), role, role === 'manager' ? 1 : 0, +cu.id, Date.now(), Date.now()).lastInsertRowid);
+  audit(null, 'user-created', { id, username: email, role, source: 'crm-signin' });
+  hooks.onCreated(id);
+  return db.prepare('SELECT * FROM users WHERE id=?').get(id);
 }
 function open(u, source, { key, ip, ua }) {
   if (!u.active) throw new HttpError(403, 'Account disabled');
