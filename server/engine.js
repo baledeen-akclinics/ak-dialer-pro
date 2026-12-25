@@ -12,7 +12,9 @@ const causes = require('./telephony/causes');
 
 const now = () => Date.now();
 const S = { OFF: 'OFF', IDLE: 'IDLE', RING: 'RING', TALK: 'TALK', HOLD: 'HOLD', ACW: 'ACW', BREAK: 'BREAK' };
-const LOST = [13, 14, 15, 16, 17, 20];
+const LOST = [13, 14, 15, 16, 17, 20];   // built-in list, used until the CRM's lead statuses have been fetched
+const crmApi = require('./crm-api');
+const isLost = st => (crmApi.lostIds() || LOST).includes(st);
 const q = {
   evClose: db.prepare('UPDATE agent_events SET end=? WHERE id=?'),
   evOpen: db.prepare('INSERT INTO agent_events(user_id,state,start,reason,call_id,campaign_id,by_user_id) VALUES(?,?,?,?,?,?,?)'),
@@ -587,11 +589,11 @@ class Engine extends EventEmitter {
     if (late && c.lead && db.prepare("SELECT 1 FROM calls WHERE lead_id=? AND start>? AND wrap_end IS NOT NULL LIMIT 1").get(c.lead.id, late.start)) c = Object.assign({}, c, { stale: true });
     if (c.lead && !c.stale) {
       const fuMs = res.followup ? Date.parse(res.followup.replace(' ', 'T') + '+05:30') : 0;
-      const status = LOST.includes(st) ? 'closed' : (res.callbackPersonal ? 'callback' : (fuMs ? 'retry' : 'closed'));
+      const status = isLost(st) ? 'closed' : (res.callbackPersonal ? 'callback' : (fuMs ? 'retry' : 'closed'));
       db.prepare('UPDATE leads SET status=?, grade=?, last_result=?, last_comment=?, followup_at=?, next_attempt_at=?, callback_user_id=?, attempts=CASE WHEN ? THEN 0 ELSE attempts END WHERE id=?')
         .run(status, st, 'connected', res.comment, res.followup || null, fuMs || 0, res.callbackPersonal ? a.id : null, fuMs ? 1 : 0, c.lead.id);
     }
-    if (st && LOST.includes(st) && res.dnc) { db.prepare('INSERT OR IGNORE INTO dnc(phone,reason,added_by,added_at) VALUES(?,?,?,?)').run(String(c.phone).slice(-10), 'Requested by patient', a.id, t); }
+    if (st && isLost(st) && res.dnc) { db.prepare('INSERT OR IGNORE INTO dnc(phone,reason,added_by,added_at) VALUES(?,?,?,?)').run(String(c.phone).slice(-10), 'Requested by patient', a.id, t); }
     this.emit('disposed', { call: c, res, agent: a });
   }
   afterCall(a) {
@@ -770,8 +772,8 @@ class Engine extends EventEmitter {
 // ---------------- helpers ----------------
 // the wrap-up form as the CRM will accept it; throws the first thing the agent has to correct
 function checkWrap(res = {}) {
-  const st = Math.floor(+res.statusId) || 0, comment = String(res.comment || '').trim().slice(0, 2000), lost = LOST.includes(st);
-  if (st < 1 || st > 99) throw new Error('Select the lead status (grade)');
+  const st = Math.floor(+res.statusId) || 0, comment = String(res.comment || '').trim().slice(0, 2000), lost = isLost(st);
+  if (st < 1 || st > 99 || !crmApi.knownStatus(st)) throw new Error('Select the lead status (grade)');
   if (comment.length < 5) throw new Error('Write a comment (5+ characters)');
   let fu = null;
   if (!lost) {

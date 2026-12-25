@@ -109,6 +109,18 @@ const ICON = {
 Object.assign(ICON, { userwise: '<rect x="3" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M5.5 7h2M16.5 7h2"/>', mymsgs: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/>', messages: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/>' });
 ICON.org = '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>';
 const ROLE_NAME = { admin: 'Administrator', supervisor: 'Supervisor', manager: 'Manager', qa: 'Quality Analyst', agent: 'Telecaller' };
+// CRM GET /leads/lead-statuses (through /api/crm/lead-statuses): replaces the built-in grade list (LSTAT) and the
+// "no follow-up needed" list (NO_FU) in place, so every screen uses the CRM's grades. On failure the built-in list stays.
+// CRM names are made short like the built-in ones: "Grade 6B (Deciding Phase)" → "G6B Deciding Phase", "Lost Lead: X" → "Lost: X"
+const gradeName = n => { const s = String(n).trim(), g = /^Grade\s*(\d+[A-C]?)\s*:?-?\s*\(?\s*(.*?)\s*\)?$/i.exec(s); return g ? 'G' + g[1].toUpperCase() + ' ' + g[2] : s.replace(/^Lost Lead:\s*/i, 'Lost: ').replace(/:\s*\(/, ' ('); };
+async function loadGrades() {
+  try {
+    const list = (await api('/api/crm/lead-statuses', { crm: true })).data.lead_statuses;
+    for (const k of Object.keys(LSTAT)) delete LSTAT[k];
+    for (const s of list) LSTAT[s.id] = gradeName(s.name);
+    NO_FU.length = 0; NO_FU.push(...list.filter(s => s.is_lost).map(s => s.id));
+  } catch (e) { toast('⚠ CRM grades: ' + e.message + ' — using the built-in list', 6000); }
+}
 // CRM GET /auth/me (through /api/crm/me): does the CRM still accept this user's token? Never blocks the home screen.
 async function checkCrm() {
   const dot = $('#crmDot');
@@ -139,7 +151,7 @@ async function boot() {
     <main><div class="ptitle"><div><h1 id="ptT"></h1><div class="bc"><span>Home</span><i></i><b id="ptB" style="font-weight:500"></b></div></div><div class="r" id="ptR"></div></div><div id="main"></div></main>
     <footer class="foot">${new Date().getFullYear()} © <b>AK Clinics</b> · AK Dialer Pro ${esc(CFG.version)} · Calls are recorded for quality and training${isCaller(ME) && CFG.activity && CFG.activity.enabled ? ' · PC activity (app and website time) is tracked as per company policy <span id="actBadge"></span>' : ''}</footer></div>`;
   if (ME.must_change) changePassword(true);
-  if (ME.auth_source === 'crm' && CFG.crmLinked) checkCrm();
+  if (ME.auth_source === 'crm' && CFG.crmLinked) { checkCrm(); loadGrades(); }
   if (CFG.waKey) { document.documentElement.dataset.akdWaKey = CFG.waKey; document.documentElement.dataset.akdWaUser = ME.name; document.documentElement.dataset.akdWaServer = location.origin; } else { delete document.documentElement.dataset.akdWaKey; }
   if (ME.role !== 'agent') { USERS = await api('/api/people').catch(() => []); }
   ES = new EventSource('/api/stream'); ES.addEventListener('signedout', () => showLogin('You have been signed out. Please sign in again.')); ES.onmessage = e => { SNAP = JSON.parse(e.data); live(); const b = $('#bellN'); if (b && SNAP.alerts) { const n = SNAP.alerts.filter(a => Date.now() - a.ts < 900000).length; b.style.display = n ? '' : 'none'; b.textContent = n > 99 ? '99+' : n; } if (SNAP.msgUnread !== undefined) { const nb = document.querySelector('#nav a[data-r="mymsgs"]'); if (nb) { let x = nb.querySelector('.nb'); if (!x) { x = document.createElement('b'); x.className = 'nb'; nb.appendChild(x); } x.textContent = SNAP.msgUnread; x.style.display = SNAP.msgUnread ? '' : 'none'; } } };

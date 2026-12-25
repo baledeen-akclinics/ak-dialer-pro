@@ -16,6 +16,7 @@ const msg = require('./messaging');
 const activity = require('./activity');
 const wa = require('./waactivity');
 const auth = require('./auth');
+const crmApi = require('./crm-api');
 const users = require('./users');
 const recordings = require('./recordings');
 const calling = require('./calling-api');
@@ -167,6 +168,11 @@ async function api(req, res, url) {
   if (p === '/api/crm/me' && M === 'GET') {
     if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM');
     return ok(res, await auth.crmCall(u.id, 'GET', '/auth/me'));
+  }
+  // CRM: GET /leads/lead-statuses — the grade list for the wrap-up form (kept 10 minutes on the server)
+  if (p === '/api/crm/lead-statuses' && M === 'GET') {
+    if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM — the built-in grade list is used');
+    return ok(res, await crmApi.leadStatuses(u.id));
   }
   if (p === '/api/me') return ok(res, { waKey: isCaller(u.role) ? wa.keyFor(u.id) : undefined, waCfg: wa.config(), perms: permsOf(u), scopeCount: scopeOf(u).size, crmLinked: auth.crmLinked(u), manager: u.reports_to ? db.prepare('SELECT id, name FROM users WHERE id=?').get(u.reports_to) : null, intl: can(u, 'call.intl') ? gsm.intlFree() : undefined, activity: activity.config(), waNumber: (db.prepare('SELECT wa_number FROM users WHERE id=?').get(u.id) || {}).wa_number || null, waTarget: msg.S('wa_click_target'), user: u, company: getSetting('company'), version: VERSION, teams: users.teamsOf(u), breaks: JSON.parse(getSetting('breaks')), qaForm: JSON.parse(getSetting('qa_form')), driver: engine.driver.status().driver, recordingNotice: getSetting('recording_notice'), campaigns: isCaller(u.role) ? engine.agentCampaigns(engine.agents.get(u.id)).map(c => ({ id: c.id, name: c.name, type: c.type, status: c.status })) : undefined });
   if (p === '/api/signout' && M === 'POST') { auth.logout(tokenOf(req)); return send(res, 200, { ok: true }, undefined, { 'Set-Cookie': sessionCookie(req, '', 0) }); }

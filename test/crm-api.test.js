@@ -1,0 +1,53 @@
+'use strict';
+// CRM REST API per screen (server/crm-api.js), against a stand-in CRM.
+const { db, dbm } = require('./helpers');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const auth = require('../server/auth');
+const crmApi = require('../server/crm-api');
+
+const STATUSES = [
+  { id: 1, name: 'Grade 0: ( Not Contact So Far)', color: 'info', is_lost: false, max_followup_days: 2, followup_locked_to_appointment: false },
+  { id: 13, name: 'Lost Lead: Wrong Enquiry', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
+  { id: 18, name: 'Language Barrier: (Telugu)', color: 'danger', is_lost: true, max_followup_days: null, followup_locked_to_appointment: false },
+];
+const crm = { calls: [], statuses: 'ok' };
+const server = http.createServer(async (req, res) => {
+  for await (const c of req) void c; crm.calls.push(req.url);   // read the body, not needed here
+  const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
+  if (req.url === '/auth/login') return out(200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { id: 701, name: 'Desk Agent', email: 'desk@example.com', is_active: true, roles: ['Telecaller'] } });
+  if (req.url === '/leads/lead-statuses') {
+    if (crm.statuses === 'odd') return out(200, { statuses: 'x' });
+    if (crm.statuses !== 'ok') return out(+crm.statuses);
+    return out(200, { lead_statuses: STATUSES }, 'Lead statuses retrieved successfully.');
+  }
+  out(404);
+});
+let userId;
+test.before(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  process.env.AKD_SECRET_KEY = crypto.randomBytes(32).toString('base64');
+  dbm.setSetting('crm_api_base', `http://127.0.0.1:${server.address().port}`);
+  userId = (await auth.login({ login: 'desk@example.com', password: 'x', ip: 'crm-api', ua: 'test' })).user.id;
+});
+test.after(() => { server.close(); server.closeAllConnections(); });
+
+test('lead statuses: the CRM answer as it came, kept 10 minutes, its lost list used by the wrap-up check', async () => {
+  crmApi._cache.clear(); crm.calls.length = 0; assert.equal(crmApi.lostIds(), null); assert.ok(crmApi.knownStatus(22));   // nothing fetched: built-in rules
+  const r = await crmApi.leadStatuses(userId);
+  assert.equal(r.message, 'Lead statuses retrieved successfully.'); assert.deepEqual(r.data.lead_statuses, STATUSES);
+  await crmApi.leadStatuses(userId); assert.equal(crm.calls.filter(c => c === '/leads/lead-statuses').length, 1);
+  assert.deepEqual(crmApi.lostIds(), [13, 18]); assert.ok(crmApi.knownStatus(18)); assert.ok(!crmApi.knownStatus(22));
+});
+
+test('lead statuses: a CRM failure or an unknown shape is a plain error with the CRM body, and is not kept', async () => {
+  for (const [mode, code] of [['429', 429], ['500', 502], ['odd', 502]]) {
+    crmApi._cache.clear(); crm.statuses = mode;
+    await assert.rejects(crmApi.leadStatuses(userId), e => e.code === code && e.crm && e.message.length > 5, mode);
+    assert.equal(crmApi.lostIds(), null);
+  }
+  crm.statuses = 'ok';
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM crm_api_log WHERE path='/leads/lead-statuses' AND status=429").get().n >= 1);
+});
