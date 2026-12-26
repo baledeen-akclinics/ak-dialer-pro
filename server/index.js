@@ -64,6 +64,7 @@ auth.hooks.onEnd = (id, why) => {
   const a = engine.agents.get(+id); if (why === 'replaced' || !a || a.bot || a.callId || a.state === S.OFF) return;
   if (!db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(id)) engine.logout(+id);
 };
+auth.hooks.crmIdle = id => { const a = engine.agents.get(+id); return a ? Promise.all([a.crmQueue, a.crmStatusQ]) : null; };   // break end and "offline" go out before the tokens are revoked
 auth.hooks.onCreated = () => { require('./scope').changed(); engine.loadAgents(); };   // a CRM sign-in added a user: give them a seat
 const sessionCookie = (req, value, maxAge) => `akd=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${getSetting('cookie_secure') === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
 // a caller may open a lead of their own, the one on their line, and any they have already spoken to

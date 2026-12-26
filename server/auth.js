@@ -12,7 +12,7 @@ const list = k => String(getSetting(k) || '').split(',').map(s => s.trim().toLow
 const USER_COLS = 'id,username,email,name,role,reports_to,team,extension,crm_user_id,auth_source,must_change,active,is_tl';
 
 // set by the server: isBusy(userId) = the seat is on a call; onEnd(userId) = sessions of this user were closed
-const hooks = { isBusy: () => false, onEnd: () => {}, onCreated: () => {} };   // onCreated(userId): a CRM sign-in added a user
+const hooks = { isBusy: () => false, onEnd: () => {}, onCreated: () => {}, crmIdle: async () => {} };   // onCreated(userId): a CRM sign-in added a user; crmIdle(userId): their queued CRM calls are done
 
 // ---------------- CRM REST client ----------------
 // passwords and tokens go over this link, so plain http is accepted only for a CRM on this same computer (tests)
@@ -56,12 +56,14 @@ async function crmToken(userId) {
 function lost(userId, why) { dropTokens(userId); audit(userId, 'crm-token-lost', why); throw new HttpError(401, 'Sign in again to keep saving to the CRM'); }
 async function refresh(userId, row) {
   let old; try { old = decrypt(row.refresh_enc); } catch (e) { return lost(userId, 'cannot decrypt'); }
-  const r = await crmRequest('POST', '/auth/refresh', { body: { refresh_token: old } });
+  const t = Date.now(), r = await crmRequest('POST', '/auth/refresh', { body: { refresh_token: old } });
+  const good = r.status === 200 && r.data && r.data.access_token && r.data.refresh_token;
+  record(userId, 'POST', '/auth/refresh', r.status, Date.now() - t, good ? null : r.error || crmMessage(r)[1]);   // never the tokens
   const cur = tokenRow(userId); if (!cur) throw new HttpError(401, 'Sign in again to keep saving to the CRM');   // signed out meanwhile
   if (cur.refresh_enc !== row.refresh_enc) return decrypt(cur.access_enc);                                       // signed in again meanwhile
-  if (r.status === 200 && r.data && r.data.access_token && r.data.refresh_token) { saveTokens(userId, r.data); return r.data.access_token; }
-  if (r.status === 401 || r.status === 422) return lost(userId, 'refresh refused');
-  throw new HttpError(503, 'CRM is not reachable');
+  if (good) { saveTokens(userId, r.data); return r.data.access_token; }
+  if (r.status === 401 || r.status === 422) return lost(userId, 'refresh refused');   // the refresh token is no good: sign in again
+  const [code, msg] = crmMessage(r); throw new HttpError(code === 401 ? 503 : code, msg);   // outage, 429 (10 a minute per IP), 5xx: the tokens are kept
 }
 
 // ---------------- CRM API calls made for a signed-in user (shared by every screen) ----------------
@@ -211,11 +213,19 @@ function logout(token) {
   const s = db.prepare('SELECT user_id FROM sessions WHERE token=?').get(token); if (!s) return;
   if (hooks.isBusy(s.user_id)) throw new HttpError(409, 'Finish the current call first');
   db.prepare('DELETE FROM sessions WHERE token=?').run(token); audit(s.user_id, 'signout', '');
-  if (!db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(s.user_id)) {
-    const row = tokenRow(s.user_id); dropTokens(s.user_id);
-    if (row && secretKey()) { try { crmRequest('POST', '/auth/logout', { token: decrypt(row.access_enc) }); } catch (e) { /* best effort */ } }
-  }
-  hooks.onEnd(s.user_id, 'signout');
+  const last = !db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(s.user_id);
+  hooks.onEnd(s.user_id, 'signout');   // first: signing out ends a break and reports "offline" to the CRM, with the user's token
+  return last ? revokeCrm(s.user_id).catch(e => console.error('[crm] logout', e.message)) : Promise.resolve();
+}
+// POST /auth/logout: revokes the CRM tokens, once the user's queued CRM calls are done (at most 10 s). Not if they signed in again.
+async function revokeCrm(userId) {
+  if (!tokenRow(userId)) return;
+  await Promise.race([Promise.resolve(hooks.crmIdle(userId)).catch(() => {}), new Promise(r => setTimeout(r, 10000).unref())]);
+  if (db.prepare('SELECT 1 FROM sessions WHERE user_id=?').get(userId)) return;
+  const row = tokenRow(userId); if (!row) return; dropTokens(userId);
+  let access; try { access = decrypt(row.access_enc); } catch (e) { return; }
+  const t = Date.now(), r = await crmRequest('POST', '/auth/logout', { token: access });
+  record(userId, 'POST', '/auth/logout', r.status, Date.now() - t, r.status === 200 ? null : r.status === 401 ? 'token had already ended' : r.error || crmMessage(r)[1]);
 }
 function logoutAll(userId, byUserId) {
   const n = db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId).changes;

@@ -16,6 +16,7 @@ const server = http.createServer(async (req, res) => {
   if (crm.mode === '500') return out(500); if (crm.mode === '429') return out(429);
   if (req.url === '/auth/login') { const p = crm.people[b.email]; return p && b.password === 'crm-pass' ? out(200, { ...issue(b.email), user: { roles: [], ...p, email: b.email, is_active: true } }) : out(401); }
   if (req.url === '/auth/refresh') { await new Promise(r => setTimeout(r, 30)); const e = crm.refresh.get(b.refresh_token); if (!e) return out(401); crm.refresh.delete(b.refresh_token); return out(200, issue(e)); }
+  if (req.url === '/auth/logout') { crm.loggedOut = (crm.loggedOut || []).concat(req.headers.authorization); return out(200, {}); }
   if (req.url === '/auth/me') {
     if (crm.me === 'cut') return req.socket.destroy();
     if (crm.me === '401once') { crm.me = 'ok'; return out(401); }
@@ -81,7 +82,10 @@ test('twenty requests at once refresh the CRM token only once', async () => {
 test('a refused refresh asks for a new sign-in; an outage keeps the tokens', async () => {
   const id = byEmail('one@example.com').id; const has = () => !!db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id);
   db.prepare('UPDATE crm_tokens SET expires_at=0 WHERE user_id=?').run(id);
-  crm.mode = '500'; await assert.rejects(auth.crmToken(id), refused(503)); assert.ok(has());
+  crm.mode = '500'; await assert.rejects(auth.crmToken(id), refused(502)); assert.ok(has());
+  crm.mode = '429'; await assert.rejects(auth.crmToken(id), e => e.code === 429 && /too many requests/.test(e.message)); assert.ok(has(), 'the CRM allows 10 refreshes a minute: the tokens are kept');
+  const log = db.prepare("SELECT path, status, error FROM crm_api_log WHERE path='/auth/refresh' ORDER BY id DESC LIMIT 2").all();
+  assert.deepEqual(log.map(r => r.status), [429, 500]); assert.ok(log.every(r => !/acc-|ref-/.test(r.error || '')));
   crm.mode = 'ok'; crm.refresh.clear(); await assert.rejects(auth.crmToken(id), refused(401)); assert.ok(!has());
 });
 
@@ -116,11 +120,32 @@ test('a CRM call: the answer as it came, one retry after a 401, a plain message 
   crm.me = '401'; await assert.rejects(auth.crmCall(id, 'GET', '/auth/me'), refused(401));
   assert.equal(db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id), undefined);   // refused twice: sign in again
   const log = db.prepare('SELECT * FROM crm_api_log ORDER BY id').all();
-  assert.ok(log.length >= 10 && log.every(l => l.path === '/auth/me')); assert.ok(!JSON.stringify(log).includes('acc-'));
+  assert.ok(log.length >= 10 && log.every(l => ['/auth/me', '/auth/refresh'].includes(l.path))); assert.ok(log.some(l => l.path === '/auth/refresh'));   // refreshes are logged too assert.ok(!JSON.stringify(log).includes('acc-'));
   crm.me = 'ok';
 });
 
 test('without the secret key CRM sign-in is refused, not stored in the clear', async () => {
   const k = process.env.AKD_SECRET_KEY; delete process.env.AKD_SECRET_KEY;
   try { await assert.rejects(signIn('one@example.com', 'crm-pass'), refused(503)); } finally { process.env.AKD_SECRET_KEY = k; }
+});
+
+test('sign-out: the agent leaves the engine with the CRM token still usable; then the tokens are revoked (POST /auth/logout)', async () => {
+  const s = await signIn('two@example.com', 'crm-pass'), id = byEmail('two@example.com').id; crm.loggedOut = [];
+  const access = 'Bearer ' + await auth.crmToken(id);
+  let usable = null, release; const idle = new Promise(r => { release = r; });
+  auth.hooks.onEnd = uid => { usable = auth.crmToken(uid).then(() => true, () => false); };   // e.g. the break end and "offline"
+  auth.hooks.crmIdle = () => idle;
+  const done = auth.logout(s.token);
+  assert.equal(await usable, true); assert.ok(db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id), 'kept until the queued CRM calls are done');
+  release(); await done;
+  assert.ok(!db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id)); assert.deepEqual(crm.loggedOut, [access]);
+  assert.equal(db.prepare("SELECT status FROM crm_api_log WHERE path='/auth/logout' ORDER BY id DESC").get().status, 200);
+  auth.hooks.onEnd = () => {}; auth.hooks.crmIdle = async () => {};
+});
+test('sign-out: signing in again before the revoke keeps the new CRM tokens', async () => {
+  const s = await signIn('two@example.com', 'crm-pass'), id = byEmail('two@example.com').id; crm.loggedOut = [];
+  let release; auth.hooks.crmIdle = () => new Promise(r => { release = r; });
+  const done = auth.logout(s.token); await signIn('two@example.com', 'crm-pass'); release(); await done;
+  assert.ok(db.prepare('SELECT 1 FROM crm_tokens WHERE user_id=?').get(id)); assert.deepEqual(crm.loggedOut, []);
+  auth.hooks.crmIdle = async () => {};
 });
