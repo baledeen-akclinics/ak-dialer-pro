@@ -215,8 +215,11 @@ class Engine extends EventEmitter {
     if (st === S.IDLE) a.screen = (a.bot && Math.random() < (a.profile.nonwork || 0)) ? 'non-work' : (a.screenReport || 'crm');
     if (a.evId) q.evClose.run(t, a.evId);
     a.evId = st === S.OFF ? null : Number(q.evOpen.run(a.id, st, t, st === S.IDLE && a.screen === 'non-work' ? 'non-work' : (reason || null), callId || null, a.campaignId || null, this.by || null).lastInsertRowid);
+    const was = a.state, wasReason = a.reason;
     a.state = st; if (reason !== 'idle') a.lastActivity = t; a.since = t; a.reason = reason || null;
+    if (st !== S.BREAK) a.crmBreak = null;
     this.emit('change');
+    if (st === S.BREAK && (was !== S.BREAK || wasReason !== a.reason)) this.emit('breakStart', a);   // the CRM is told (crm-breaks.js)
   }
   // a manager changed an agent's state: the time line keeps who
   forced(byUser, fn) { this.by = byUser; try { return fn(); } finally { this.by = null; } }

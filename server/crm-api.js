@@ -145,4 +145,13 @@ function breakList() { const l = breakItems(); return l ? Object.fromEntries(l.m
 const breakValue = label => { const r = (breakItems() || []).find(x => x.label.trim() === label); return r ? r.value : null; };
 const breakLabel = value => { const r = (breakItems() || []).find(x => x.value === value); return r ? r.label.trim() : null; };
 
-module.exports = { breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+// POST /user-breaks/start { break_reason: 'tea_break' } → { data: { break: { id, break_reason, start_time, end_time, is_active } } }
+// The CRM refuses with 422 when a break is already running (or the code is not one of its reasons).
+async function startBreak(userId, value) {
+  const body = await auth.crmCall(userId, 'POST', '/user-breaks/start', { body: { break_reason: value }, timeout: 10000 });
+  const b = body && body.data && body.data.break;
+  if (!b || !Number.isInteger(b.id)) { const e = new HttpError(502, 'The CRM sent the break in a form the dialer does not know'); e.crm = body; throw e; }
+  return body;
+}
+
+module.exports = { startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
