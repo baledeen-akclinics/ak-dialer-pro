@@ -742,14 +742,14 @@ class Engine extends EventEmitter {
   // ---------------- alerts ----------------
   alertsTick() {
     const t = now(), ia = +getSetting('idle_alert') * 1000, aa = +getSetting('acw_alert') * 1000, ga = +getSetting('gap_alert') * 1000;
-    const idleMs = live.idleAfter(); let breaks = {}; try { breaks = JSON.parse(getSetting('breaks')); } catch (e) {}
+    const idleMs = live.idleAfter(); let breaks = crmApi.breakList(); if (!breaks) { breaks = {}; try { breaks = JSON.parse(getSetting('breaks')); } catch (e) {} }   // the CRM's list once fetched
     for (const a of this.agents.values()) {
       if (a.state === S.OFF || !isCaller(a.role)) continue; const d = t - a.since; const k = a.id + ':' + a.since;
       if (a.state === S.IDLE && a.reason !== 'idle' && !a.callId && a.online > 0 && !a.bot && t - (a.lastActivity || a.since) >= idleMs) { this.setState(a, S.IDLE, 'idle'); continue; }
       if (a.state === S.IDLE && a.reason === 'idle') this.alert(k + ':idle', a, 'crit', `Idle: no activity for ${Math.round(idleMs / 60000)} min`);
       else if (a.state === S.IDLE && d > ia) this.alert(k + ':idle', a, 'warn', `Waiting ${Math.round(d / 1000)} s without a call`);
       if (a.state === S.ACW && d > aa) this.alert(k + ':acw', a, 'warn', `ACW ${Math.round(d / 1000)}s — CRM update pending`);
-      if (a.state === S.BREAK) { const al = (breaks[a.reason] ?? 0) * 60000; if (!al) this.alert(k + ':unap', a, 'crit', `Unapproved break: ${a.reason}`); else if (d > al) this.alert(k + ':over', a, 'crit', `${a.reason} overrun`); }
+      if (a.state === S.BREAK) { const v = breaks[a.reason], al = (v || 0) * 60000; if (v === undefined || v === 0) this.alert(k + ':unap', a, 'crit', `Unapproved break: ${a.reason}`); else if (al && d > al) this.alert(k + ':over', a, 'crit', `${a.reason} overrun`); }   // null: on the list, no time limit
       if ([S.IDLE, S.ACW].includes(a.state) && a.lastCallEnd && t - a.lastCallEnd > ga) this.alert(a.id + ':' + a.lastCallEnd + ':gap', a, 'warn', `No call for ${Math.round((t - a.lastCallEnd) / 60000)} min`);
       if (a.state === S.IDLE && a.screen === 'non-work' && d > 60000) this.alert(k + ':scr', a, 'warn', 'Non-work app on screen while idle');
     }

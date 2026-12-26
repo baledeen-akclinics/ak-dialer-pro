@@ -123,4 +123,26 @@ async function callLogs(userId, crmLeadId, query = {}) {
   return body;
 }
 
-module.exports = { statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+// GET /user-breaks/reasons → { data: { break_reasons: [{ value: 'tea_break', label: 'Tea Break', max_duration_minutes: 15 | null }] } }
+// The desk's break list. The dialer keys a break by its label (reports, alerts), so the list becomes { label: minutes },
+// null = no time limit. Kept 10 minutes; until it is fetched (or if the CRM fails) the dialer's own list is used.
+const BREAKS = '/user-breaks/reasons';
+async function breakReasons(userId) {
+  const hit = fresh(BREAKS); if (hit) return hit;
+  const body = await auth.crmCall(userId, 'GET', BREAKS);
+  const list = body && body.data && body.data.break_reasons;
+  if (!Array.isArray(list) || !list.length || !list.every(r => r && typeof r.value === 'string' && r.value && typeof r.label === 'string' && r.label.trim())) {
+    cache.delete(BREAKS);
+    const e = new HttpError(502, 'The CRM sent the break reasons in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  cache.set(BREAKS, { at: Date.now(), body });
+  return body;
+}
+const breakItems = () => { const c = cache.get(BREAKS); return c ? c.body.data.break_reasons : null; };
+// { label: allowed minutes or null } from the last list fetched; null until one has been fetched
+function breakList() { const l = breakItems(); return l ? Object.fromEntries(l.map(r => [r.label.trim(), +r.max_duration_minutes > 0 ? +r.max_duration_minutes : null])) : null; }
+// the CRM's code for a label (for POST /user-breaks/start), and the label for a code
+const breakValue = label => { const r = (breakItems() || []).find(x => x.label.trim() === label); return r ? r.value : null; };
+const breakLabel = value => { const r = (breakItems() || []).find(x => x.value === value); return r ? r.label.trim() : null; };
+
+module.exports = { breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };

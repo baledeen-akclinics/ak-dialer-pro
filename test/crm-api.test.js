@@ -19,6 +19,7 @@ const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Tr
 const DUMP1 = [{ id: 55, name: 'Patient', mobile: '98781*****', followup_date: '2026-12-25T10:00:00+05:30', lead_status: { id: 3, name: 'Grade 2: (Contact in Future)' }, called_today: false }];
 const LOOKUP = { id: 101, name: 'John Doe', mobile: '98765*****', lead_status_id: 3, lead_status_name: 'Grade 2: (Contact in Future)', lead_owner_name: 'Desk Agent', is_opportunity_dump: false };
 const LOGS = [{ id: 24, call_date: '2026-12-22T09:01:56+05:30', call_status: 'not_connected', call_status_label: 'Not Connected', call_duration: '00:00:09', lead_status: { id: 3, name: 'Grade 2' }, called_by: { id: 701, name: 'Desk Agent' }, description: 'test' }];
+const BREAKS = [{ value: 'meeting_with_tl', label: 'Meeting With TL', max_duration_minutes: null }, { value: 'tea_break', label: 'Tea Break', max_duration_minutes: 15 }];
 const server = http.createServer(async (req, res) => {
   for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
@@ -34,6 +35,11 @@ const server = http.createServer(async (req, res) => {
     if (crm.dump1 === 'odd') return out(200, { rows: [] });
     if (crm.dump1 && crm.dump1 !== 'ok') return out(+crm.dump1);
     return out(200, { leads: DUMP1, meta: { total: 1, filtered: 1, page: 1, per_page: 100, last_page: 1 } }, 'Dump 1 leads retrieved successfully.');
+  }
+  if (req.url === '/user-breaks/reasons') {
+    if (crm.breaks === 'odd') return out(200, { break_reasons: [{ value: 'tea_break' }] });
+    if (crm.breaks && crm.breaks !== 'ok') return out(+crm.breaks);
+    return out(200, { break_reasons: BREAKS }, 'Break reasons retrieved successfully.');
   }
   if (/^\/leads\/lookup\/\d+\/call-logs/.test(req.url)) {
     if (crm.logs === 'odd') return out(200, { logs: {} });
@@ -143,4 +149,17 @@ test('call history: only CRM leads this person was given (lookup or Today Callin
     crm.logs = mode; await assert.rejects(crmApi.callLogs(userId, 101), e => e.code === code && !!e.crm, mode);
   }
   crm.logs = 'ok';
+});
+
+test('break reasons: the caller\'s token, kept 10 minutes, { label: minutes } with null for no limit; failures plain, not kept', async () => {
+  crmApi._cache.clear(); crm.calls.length = 0; crm.breaks = 'ok'; assert.equal(crmApi.breakList(), null);
+  const r = await crmApi.breakReasons(userId); assert.equal(r.message, 'Break reasons retrieved successfully.'); assert.deepEqual(r.data.break_reasons, BREAKS);
+  await crmApi.breakReasons(userId); assert.equal(crm.calls.filter(c => c === '/user-breaks/reasons').length, 1); assert.equal(crm.auth['/user-breaks/reasons'], 'Bearer acc');
+  assert.deepEqual(crmApi.breakList(), { 'Meeting With TL': null, 'Tea Break': 15 });
+  assert.equal(crmApi.breakValue('Tea Break'), 'tea_break'); assert.equal(crmApi.breakLabel('meeting_with_tl'), 'Meeting With TL'); assert.equal(crmApi.breakValue('Smoke'), null);
+  for (const [mode, code] of [['403', 403], ['500', 502], ['odd', 502]]) {
+    crmApi._cache.clear(); crm.breaks = mode;
+    await assert.rejects(crmApi.breakReasons(userId), e => e.code === code && !!e.crm, mode); assert.equal(crmApi.breakList(), null);
+  }
+  crm.breaks = 'ok'; crmApi._cache.clear();
 });

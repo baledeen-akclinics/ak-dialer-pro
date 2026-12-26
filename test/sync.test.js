@@ -70,6 +70,16 @@ test('the CRM\'s follow-up rule per grade: max days ahead is checked on save; an
     assert.equal(got[0].body.connection_status, 'not_connected'); assert.equal(got[0].body.followup_date, undefined);
   } finally { crmApi._cache.clear(); }
 });
+test('break alerts follow the CRM\'s list: no time limit is not "unapproved", an off-list reason is, a limit can be overrun', () => {
+  crmApi._cache.set('/user-breaks/reasons', { at: Date.now(), body: { data: { break_reasons: [{ value: 'meeting_with_tl', label: 'Meeting With TL', max_duration_minutes: null }, { value: 'tea_break', label: 'Tea Break', max_duration_minutes: 15 }] } } });
+  try {
+    const mine = (a, re) => engine.alerts.some(x => x.userId === a.id && re.test(x.msg));
+    const run = reason => { const a = addAgent(engine), c = addCampaign(engine, { agents: [a] }); signIn(engine, a, c); engine.pause(a.id, reason); a.since -= 3600000; engine.alertsTick(); return a; };
+    const m = run('Meeting With TL'); assert.ok(!mine(m, /Unapproved|overrun/), 'on the list without a limit');
+    const t = run('Tea Break'); assert.ok(mine(t, /Tea Break overrun/)); assert.ok(!mine(t, /Unapproved/));
+    const x = run('Smoke'); assert.ok(mine(x, /Unapproved break: Smoke/));
+  } finally { crmApi._cache.clear(); }
+});
 test('a patient who is not in the CRM is held back', async () => { got.length = 0; const x = finished({ unlinked: true }); await pass(); assert.equal(x.out().state, 'blocked'); assert.equal(got.length, 0); assert.throws(() => crm.resend(x.out().id, 1), /not in the CRM/); });
 
 test('S3 signatures match the examples in Amazon’s documentation', () => {

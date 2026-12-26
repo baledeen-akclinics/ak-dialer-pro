@@ -128,6 +128,16 @@ async function loadGrades() {
     for (const s of list) FU_RULE[s.id] = { max: +s.max_followup_days || null, appt: !!s.followup_locked_to_appointment };
   } catch (e) { toast('⚠ CRM grades: ' + e.message + ' — using the built-in list', 6000); }
 }
+// CRM GET /user-breaks/reasons (through /api/crm/break-reasons): the CRM's reasons become the break list (CFG.breaks,
+// changed in place: { label: allowed minutes, null = no limit }). On failure the dialer's own list stays.
+async function loadBreaks() {
+  try {
+    const list = (await api('/api/crm/break-reasons', { crm: true })).data.break_reasons;
+    for (const k of Object.keys(CFG.breaks)) delete CFG.breaks[k];
+    for (const r of list) CFG.breaks[r.label.trim()] = +r.max_duration_minutes > 0 ? +r.max_duration_minutes : null;
+    if (typeof deskRender === 'function') deskRender();
+  } catch (e) { toast('⚠ CRM break reasons: ' + e.message + ' — using the built-in list', 6000); }
+}
 // CRM GET /procedure-categories (through /api/crm/procedure-categories): the CRM's list becomes the wrap-up
 // procedure dropdown (PCAT_PICK). PCAT keeps every name by id, so a lead's category outside the CRM's list still
 // shows and stays selectable. On failure the built-in list is the dropdown.
@@ -184,7 +194,7 @@ async function boot() {
     <main><div class="ptitle"><div><h1 id="ptT"></h1><div class="bc"><span>Home</span><i></i><b id="ptB" style="font-weight:500"></b></div></div><div class="r" id="ptR"></div></div><div id="main"></div></main>
     <footer class="foot">${new Date().getFullYear()} © <b>AK Clinics</b> · AK Dialer Pro ${esc(CFG.version)} · Calls are recorded for quality and training${isCaller(ME) && CFG.activity && CFG.activity.enabled ? ' · PC activity (app and website time) is tracked as per company policy <span id="actBadge"></span>' : ''}</footer></div>`;
   if (ME.must_change) changePassword(true);
-  if (ME.auth_source === 'crm' && CFG.crmLinked) { checkCrm(); loadGrades(); }
+  if (ME.auth_source === 'crm' && CFG.crmLinked) { checkCrm(); loadGrades(); if (isCaller(ME)) loadBreaks(); }
   if (isCaller(ME)) loadProcedures();   // public in the CRM: no CRM sign-in needed
   if (can('call.intl')) loadCountries();
   if (CFG.waKey) { document.documentElement.dataset.akdWaKey = CFG.waKey; document.documentElement.dataset.akdWaUser = ME.name; document.documentElement.dataset.akdWaServer = location.origin; } else { delete document.documentElement.dataset.akdWaKey; }
