@@ -151,7 +151,7 @@ class AsteriskDriver {
       if (opts.record !== false && getSetting('recording_enabled') !== '0' && !r.recording) {
         r.recording = true;
         try { await this.api('POST', `/bridges/${r.bridge}/record?name=${callId}&format=wav&ifExists=append&beep=false`); db.prepare('UPDATE calls SET recording=? WHERE id=?').run(callId + '.wav', callId); trace(callId, 'recording_started'); }
-        catch (e) { r.recording = false; this.lastError = 'Recording failed: ' + e.message; console.error('[ari] recording failed for', callId, '-', e.message); db.prepare('UPDATE calls SET recording=? WHERE id=?').run('failed', callId); trace(callId, 'recording_failed', 'See Settings, Telephony'); if (this.e) this.e.alert('rec-fail:' + Math.floor(Date.now() / 600000), { id: 0, name: 'Server' }, 'warn', 'A call could not be recorded — see the Troubleshooting Guide, Recordings'); }
+        catch (e) { r.recording = false; this.lastError = 'Recording failed: ' + e.message; console.error('[ari] recording failed for', callId, '-', e.message); db.prepare('UPDATE calls SET recording=? WHERE id=?').run('failed', callId); trace(callId, 'recording_failed', 'See Settings, Telephony'); if (this.e) this.e.alert('rec-fail:' + Math.floor(Date.now() / 600000), { id: 0, name: 'Server' }, 'warn', 'A call could not be recorded — check that Asterisk is running and the recordings folder has free space and can be written to'); }
       } else if (opts.record === false) db.prepare("UPDATE calls SET recording=COALESCE(recording,'off') WHERE id=?").run(callId);
     } catch (e) { this.lastError = e.message; }
   }

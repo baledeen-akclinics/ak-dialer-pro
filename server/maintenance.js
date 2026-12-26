@@ -43,7 +43,7 @@ async function nightly() {
     db.prepare('DELETE FROM crm_api_log WHERE ts<?').run(Date.now() - 30 * 86400000);   // CRM API calls: 30 days is enough to debug
     db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
   } catch (e) { console.error('[maintenance]', e.message); }
-  if (errors) console.error(`[maintenance] ${errors} recording file(s) could not be changed, e.g. ${firstError} — see the Troubleshooting Guide, Recordings`);
+  if (errors) console.error(`[maintenance] ${errors} recording file(s) could not be changed, e.g. ${firstError} — check that the dialer’s user owns the recordings folder (repair tool: recordings)`);
   lastRun = { at: started, tookSec: Math.round((Date.now() - started) / 1000), compressed, deleted, kept, errors, firstError, retentionDays: Math.round(keepMs / 86400000), freedGB: +(freed / 1e9).toFixed(2) };
   try { require('./db').setSetting('maint_last_run', JSON.stringify(lastRun)); } catch (e) {}
   audit(null, 'maintenance', lastRun); running = false; return lastRun;

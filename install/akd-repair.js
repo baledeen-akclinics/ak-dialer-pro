@@ -58,7 +58,7 @@ SIM ports   : ${gsm.n} enabled, ${gsm.b || 0} blocked, ${gsm.i || 0} internation
 Last backup : ${last}`);
     break;
   }
-  case 'check-db': { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); r.length === 1 && r[0] === 'ok' ? done('Database OK') : stop('Database damaged:\n' + r.slice(0, 20).join('\n') + '\nRestore the latest backup (see the Troubleshooting Guide).'); break; }
+  case 'check-db': { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); r.length === 1 && r[0] === 'ok' ? done('Database OK') : stop('Database damaged:\n' + r.slice(0, 20).join('\n') + '\nRestore the latest backup: stop the dialer, then run "restore" (see "help").'); break; }
   case 'backup': {
     const dir = backupDir(); fs.mkdirSync(dir, { recursive: true });
     const f = path.join(dir, 'akdialer-manual-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.db');
@@ -125,7 +125,7 @@ Last backup : ${last}`);
       let n = 0, size = 0, old = 0, oldest = null, newest = null, writable = true;
       try { fs.accessSync(real, fs.constants.R_OK | fs.constants.W_OK); } catch (e) { writable = false; }
       for (const f of fs.readdirSync(real)) { if (!/\.(wav|mp3)$/i.test(f)) continue; let st; try { st = fs.statSync(path.join(real, f)); } catch (e) { continue; } n++; size += st.size; if (st.mtimeMs < cut) old++; if (!oldest || st.mtimeMs < oldest) oldest = st.mtimeMs; if (!newest || st.mtimeMs > newest) newest = st.mtimeMs; }
-      console.log(`Folder ${real}${real !== d ? ' (' + d + ')' : ''}\n  ${n} recordings, ${(size / 1e9).toFixed(2)} GB, oldest ${oldest ? new Date(oldest).toISOString().slice(0, 10) : '-'}, newest ${newest ? ist(newest) : '-'}\n  ${old} older than ${days} days (deleted at the next clean-up)${writable ? '' : '\n  WARNING: this user cannot delete files here — fix permissions (Troubleshooting Guide, Recordings)'}`);
+      console.log(`Folder ${real}${real !== d ? ' (' + d + ')' : ''}\n  ${n} recordings, ${(size / 1e9).toFixed(2)} GB, oldest ${oldest ? new Date(oldest).toISOString().slice(0, 10) : '-'}, newest ${newest ? ist(newest) : '-'}\n  ${old} older than ${days} days (deleted at the next clean-up)${writable ? '' : '\n  WARNING: this user cannot delete files here — fix permissions so the dialer’s user owns this folder (Linux: chown -R akdialer:akdialer <folder>)'}`);
     }
     let last = null; try { last = JSON.parse(getSetting('maint_last_run') || 'null'); } catch (e) {}
     console.log('Last clean-up   : ' + (last ? `${ist(last.at)} — ${last.deleted} deleted, ${last.compressed} compressed, ${last.errors || 0} errors${last.firstError ? ' (' + last.firstError + ')' : ''}` : 'not yet'));
