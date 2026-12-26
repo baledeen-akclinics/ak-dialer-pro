@@ -90,7 +90,9 @@ function deskRender() {
   $('#dkBar').innerHTML = `${sdot(DKDOT[p])}<div><b>${DKNAME[p]}${p === 'break' ? ' · ' + esc(d.breakReason) : ''}</b><small>${d.session ? `Calling session · ${d.session.dialled} called · ${d.session.connected} connected · ${d.session.skipped} skipped` : p === 'off' ? 'You will not receive calls' : p === 'break' ? 'Calls are paused' : p === 'ready' ? 'You can call and receive calls' : p === 'incoming' ? 'A patient is calling you' : p === 'wrap' ? 'New calls wait until you save' : 'No other call can reach you now'}</small></div><span class="tm" data-since="${d.since}"></span>
    ${p === 'off' ? '<button class="btn pri" onclick="deskAct(\'ready\')">Go ready</button>' : p === 'break' ? '<button class="btn good" onclick="deskAct(\'ready\')">End break</button>' : `<select aria-label="Take a break" onchange="if(this.value)deskAct('pause',this.value);this.value=''"><option value="">${free ? 'Take a break…' : 'Break after this call…'}</option>${Object.entries(CFG.breaks).map(([k, m]) => `<option value="${esc(k)}">${esc(k)}${m ? ` (${m} min)` : ''}</option>`).join('')}</select>`}${p === 'ready' || p === 'break' ? '<button class="btn" onclick="deskAct(\'off\')">Stop calling</button>' : ''}`;
   $('#dkNote').innerHTML = (d.notes || []).length ? `<div class="note gapb"><b>Message from ${esc((USERS.find(u => u.id === d.notes[0].from_user) || {}).name || 'your manager')}</b><p>${d.notes.map(n => esc(n.text)).join('<br>')}</p><button class="btn sm" onclick="deskAct('noteRead')">Got it</button></div>` : '';
-  $('#dkStage').innerHTML = (STAGE[p] || STAGE.ready)(d) + (p === 'ready' ? dump1Card() : '');
+  const lid = d.lead && d.lead.id, lkOn = !!lid && LK_PHASES.includes(p);
+  $('#dkStage').innerHTML = (STAGE[p] || STAGE.ready)(d) + (p === 'ready' ? dump1Card() : '') + (lkOn ? crmLeadCard(lid) : '');
+  if (lkOn) loadLookup(lid, deskRender);
   if (p === 'ready' && !DK1.at && !DK1.loading && !DK1.off) loadDump1();
   const showForm = inCall || p === 'wrap', f = $('#dkForm'); f.hidden = !showForm;
   if (showForm && DKFORM !== d.call.id) { DKFORM = d.call.id; f.innerHTML = wrapForm(d.lead); bindWrap(d.call.id); }
@@ -121,6 +123,42 @@ function dump1Card() {
    ${masked ? '<p class="muted">The CRM hides these phone numbers from your account, so they cannot be called from here yet.</p>' : ''}
    ${rows.length ? `<div class="ql">${rows.map(l => { const g = l.lead_status && l.lead_status.id, ok = dialable(l.mobile);
      return `<div>${gradeTag(g)}<div><b>${esc(l.name)}</b> <span class="muted num">${esc(l.mobile || 'no number')}</span><small>${l.followup_date ? 'Follow-up ' + esc(fuText(l.followup_date.slice(0, 16).replace('T', ' '))) : 'No follow-up set'}${l.lead_source ? ' · ' + esc(l.lead_source) : ''}${l.today_call_status ? ' · today: ' + esc(l.today_call_status.replace('_', ' ')) : ''} · CRM #${l.id}</small></div><span class="muted pr">${esc((l.procedure_category && l.procedure_category.name) || '')}</span><button class="btn sm good" ${ok ? `onclick="deskAct('dialNumber','${esc(String(l.mobile).replace(/\D/g, ''))}')"` : 'disabled title="The CRM hides this number from your account"'}>${ico('phone')}Call</button></div>`; }).join('')}</div>` : '<div class="empty">Nothing in this list right now.</div>'}</div>`;
+}
+// ---- CRM lead lookup (GET /leads/lookup?phone= through /api/crm/lookup?leadId=) ----
+// Who the patient on the desk (or a missed call) is in the CRM: the server looks up the number of a dialer lead this
+// person may open. Kept 2 minutes per lead so the desk's redraws do not call the CRM again; "Look up again" forces it.
+const LK = new Map(), LK_PHASES = ['offer', 'dial', 'incoming', 'talk', 'hold', 'wrap'];
+let LKOFF = false;
+async function loadLookup(id, redraw, force) {
+  const c = LK.get(id); if (LKOFF || ME.auth_source !== 'crm' || (!force && c && (c.loading || Date.now() - c.at < 120000))) return;
+  LK.set(id, { loading: true, at: 0 }); if (force) redraw();
+  let v; try { const r = await api('/api/crm/lookup?leadId=' + id, { crm: true }); v = { found: !!r.found, lead: r.data && r.data.lead, msg: r.message }; }
+  catch (e) { if (/does not sign in through the CRM/.test(e.message)) LKOFF = true; v = { err: e.message }; }
+  LK.set(id, Object.assign(v, { at: Date.now() })); redraw();
+}
+window.loadLookup = loadLookup;
+const crmDate = v => v ? fuText(String(v).slice(0, 16).replace('T', ' ')) : '';
+function crmLeadCard(id) {
+  if (LKOFF || ME.auth_source !== 'crm') return ''; const c = LK.get(id);
+  const head = t => `<h3>In the CRM ${t || ''}<span class="r"><button class="btn sm" ${!c || c.loading ? 'disabled' : ''} onclick="loadLookup(${id},deskRender,true)">${!c || c.loading ? 'Looking up…' : 'Look up again'}</button></span></h3>`;
+  if (!c || c.loading) return `<div class="card gap">${head()}<div class="empty">Looking up this number in the CRM…</div></div>`;
+  if (c.err) return `<div class="card gap">${head()}<div class="empty"><b>Could not look up this number</b><p>${esc(c.err)}</p></div></div>`;
+  if (!c.found) return `<div class="card gap">${head()}<div class="empty">No lead with this number in the CRM.</div></div>`;
+  const l = c.lead, f = (n, v, wide) => v ? `<div${wide ? ' class="wide"' : ''}><dt>${n}</dt><dd>${esc(v)}</dd></div>` : '';
+  const flags = [l.is_opportunity_dump && 'In the opportunity dump', l.is_opportunity_pool_unclaimed && 'Unclaimed in the opportunity pool'].filter(Boolean).join(' · ');
+  return `<div class="card gap">${head(`<span class="sub">CRM #${l.id}${l.lead_owner_name ? ' · owner ' + esc(l.lead_owner_name) : ''}</span>`)}<dl class="facts">
+    <div><dt>Name</dt><dd>${esc(l.name)}</dd></div><div><dt>Status</dt><dd>${l.lead_status_id ? gradeTag(l.lead_status_id) + ' ' : ''}${esc(l.lead_status_name || '–')}</dd></div>
+    ${f('Stage', l.lead_stage_name)}${f('Interested in', l.procedure_category_name)}${f('Came from', l.lead_source_name)}${f('City', [l.city, l.state_name, l.country_name].filter(Boolean).join(', '))}
+    ${f('Follow-up due', crmDate(l.followup_date))}${f('In the CRM since', crmDate(l.created_at))}${f('Note', flags, 1)}${f('Description', l.description, 1)}</dl></div>`;
+}
+// the same lookup, one row at a time, in Missed calls (only when asked: a table of rows must not call the CRM for each)
+function crmMiss(id) {
+  if (LKOFF || ME.auth_source !== 'crm' || !id) return ''; const c = LK.get(id);
+  if (!c) return `<div><button class="btn sm" onclick="loadLookup(${id},rerender)">Look up in CRM</button></div>`;
+  if (c.loading) return '<div class="muted">Looking up in the CRM…</div>';
+  if (c.err) return `<div class="is-bad">${esc(c.err)} <button class="btn sm" onclick="loadLookup(${id},rerender,true)">Try again</button></div>`;
+  if (!c.found) return '<div class="muted">Not in the CRM</div>';
+  return `<div class="muted">CRM #${c.lead.id} · ${esc(c.lead.name)}${c.lead.lead_status_name ? ' · ' + esc(c.lead.lead_status_name) : ''}${c.lead.lead_owner_name ? ' · ' + esc(c.lead.lead_owner_name) : ''}</div>`;
 }
 const leadHead = (l, extra) => `<div class="lh"><div class="av">${esc(l.name ? l.name.split(' ').map(w => w[0]).join('').slice(0, 2) : '?')}</div><div><h2>${esc(l.name || 'New caller')}</h2><div class="num">${esc(l.phone)}</div></div><span class="sp"></span>${extra || ''}</div>`;
 const leadFacts = l => `<dl class="facts"><div><dt>Grade</dt><dd>${gradeTag(l.grade)} ${esc(gradeText(l.grade))}</dd></div><div><dt>Interested in</dt><dd>${esc(l.procedure || '–')}</dd></div><div><dt>Came from</dt><dd>${esc(l.source || '–')}</dd></div><div><dt>City</dt><dd>${esc(l.city || '–')}</dd></div><div><dt>Follow-up due</dt><dd>${esc(l.followup_at ? fuText(l.followup_at) : 'None set')}</dd></div><div><dt>Attempts so far</dt><dd>${l.attempts || 0}</dd></div>${l.last_comment ? `<div class="wide"><dt>Last note</dt><dd>${esc(l.last_comment)}</dd></div>` : ''}</dl>`;
@@ -189,7 +227,7 @@ VIEWS.callbacks = async () => {
   let wraps = []; try { CBROWS = await api('/api/callbacks'); if (isCaller(ME)) wraps = await api('/api/agent/pending-wrapups'); } catch (e) { $('#main').innerHTML = failBox(e); return; }
   if (ROUTE !== 'callbacks') return; const open = CBROWS.filter(c => ['pending', 'attempted'].includes(c.status)), done = CBROWS.filter(c => !open.includes(c)), boss = can('leads.assign');
   const tabs = [['open', 'To call back', open.length], ['done', 'Finished today', done.length]].concat(isCaller(ME) ? [['wrap', 'My unfinished wrap-ups', wraps.length]] : []);
-  const col = [{ k: 'lead_name', n: 'Patient', l: 1, f: (v, c) => `<b>${esc(v || 'Unknown caller')}</b> ${c.lead_name ? gradeTag(c.grade) : ''}<div class="muted num">${esc(c.phone)}</div>` }, { k: 'last_missed_at', n: 'Last missed', l: 1, f: v => `${hm(v)}<div class="${now() - v > 3600000 && CBT === 'open' ? 'is-bad' : 'muted'}">${ago(v)}</div>` }, { k: 'missed_count', n: 'Times' }, { k: 'attempts', n: 'We tried' }, { k: 'status', n: 'Status', l: 1, f: (v, c) => `<span class="rp ${CBST[v][1]}">${CBST[v][0]}</span>${v === 'closed' ? ` <span class="muted">${CLOSE[c.close_reason] || ''}</span>` : ''}` }]
+  const col = [{ k: 'lead_name', n: 'Patient', l: 1, f: (v, c) => `<b>${esc(v || 'Unknown caller')}</b> ${c.lead_name ? gradeTag(c.grade) : ''}<div class="muted num">${esc(c.phone)}</div>${crmMiss(c.lead_id)}` }, { k: 'last_missed_at', n: 'Last missed', l: 1, f: v => `${hm(v)}<div class="${now() - v > 3600000 && CBT === 'open' ? 'is-bad' : 'muted'}">${ago(v)}</div>` }, { k: 'missed_count', n: 'Times' }, { k: 'attempts', n: 'We tried' }, { k: 'status', n: 'Status', l: 1, f: (v, c) => `<span class="rp ${CBST[v][1]}">${CBST[v][0]}</span>${v === 'closed' ? ` <span class="muted">${CLOSE[c.close_reason] || ''}</span>` : ''}` }]
     .concat(boss ? [{ k: 'owner', n: 'Assigned to', l: 1, f: v => v ? esc(v) : '<b class="is-bad">Nobody</b>' }] : []).concat(CBT === 'open' ? [{ k: 'id', n: '', f: (v, c) => (isCaller(ME) && c.owner_user_id === ME.id && c.lead_id ? `<a class="btn sm good" href="#desk" onclick="deskCall(${c.lead_id})">${ico('phone')}Call</a> ` : '') + (boss ? `<button class="btn sm" onclick="cbAssign(${v})">Reassign</button> <button class="btn sm" onclick="cbClose(${v})">Close</button>` : '') }] : []);
   $('#main').innerHTML = `<div id="cb"><div class="sctabs">${tabs.map(([k, n, c]) => `<button class="${CBT === k ? 'on' : ''}" onclick="CBT='${k}';rerender()">${n} <em>${c}</em></button>`).join('')}</div>
    <div class="card">${CBT === 'wrap' ? `<h3>Calls without a wrap-up <span class="sub">the form closed before it was saved, so the CRM does not have these yet</span></h3>${wraps.length ? `<div class="ql">${wraps.map(c => `<div>${gradeTag(c.grade)}<div><b>${esc(c.lead_name || 'Unknown caller')}</b> <span class="muted num">${esc(c.phone)}</span><small>${hm(c.start)} · ${c.direction === 'in' ? 'incoming' : 'outgoing'} · talked ${mss(c.talk_sec)}</small></div><span></span><button class="btn sm pri" onclick="lateWrap('${c.id}')">Fill in</button></div>`).join('')}</div>` : '<div class="empty">All your calls are wrapped up.</div>'}`

@@ -80,4 +80,20 @@ async function dump1(userId, query = {}) {
   return body;
 }
 
-module.exports = { dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };
+// GET /leads/lookup?phone= → { data: { lead: { id, name, mobile (masked), lead_status_name, lead_stage_name, lead_owner_name, … } } }
+// Org-wide: the most recent CRM lead with this mobile or alternate mobile. The CRM's 404 ("no lead") is an answer, not a
+// failure: it comes back as found:false with the CRM's own body. The phone goes only to the CRM (the log drops the query).
+async function lookup(userId, phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 8) throw new HttpError(422, 'This number is too short to look up in the CRM');
+  let body;
+  try { body = await auth.crmCall(userId, 'GET', '/leads/lookup?phone=' + digits.slice(-15), { timeout: 10000 }); }
+  catch (e) { if (e.code === 404) return Object.assign({}, e.crm || {}, { found: false }); throw e; }
+  const l = body && body.data && body.data.lead;
+  if (!l || !Number.isInteger(l.id) || typeof l.name !== 'string') {
+    const e = new HttpError(502, 'The CRM sent the lead lookup in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  return Object.assign({}, body, { found: true });
+}
+
+module.exports = { lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };

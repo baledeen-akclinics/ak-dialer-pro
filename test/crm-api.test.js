@@ -17,6 +17,7 @@ const crm = { calls: [], statuses: 'ok', procs: 'ok', countries: 'ok', auth: {} 
 const COUNTRIES = [{ name: 'United Arab Emirates (UAE)', country_code: '+971', max_phone_length: 9 }, { name: 'Qatar', country_code: '+974', max_phone_length: 8 }, { name: 'United States', country_code: '+1', max_phone_length: 10 }];
 const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Treatment' }];
 const DUMP1 = [{ id: 55, name: 'Patient', mobile: '98781*****', followup_date: '2026-12-25T10:00:00+05:30', lead_status: { id: 3, name: 'Grade 2: (Contact in Future)' }, called_today: false }];
+const LOOKUP = { id: 101, name: 'John Doe', mobile: '98765*****', lead_status_id: 3, lead_status_name: 'Grade 2: (Contact in Future)', lead_owner_name: 'Desk Agent', is_opportunity_dump: false };
 const server = http.createServer(async (req, res) => {
   for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
@@ -32,6 +33,11 @@ const server = http.createServer(async (req, res) => {
     if (crm.dump1 === 'odd') return out(200, { rows: [] });
     if (crm.dump1 && crm.dump1 !== 'ok') return out(+crm.dump1);
     return out(200, { leads: DUMP1, meta: { total: 1, filtered: 1, page: 1, per_page: 100, last_page: 1 } }, 'Dump 1 leads retrieved successfully.');
+  }
+  if (req.url.startsWith('/leads/lookup?')) {
+    if (crm.lookup === 'odd') return out(200, { leads: [] });
+    if (crm.lookup && crm.lookup !== 'ok') return out(+crm.lookup, null, crm.lookup === '404' ? 'No lead found for this phone.' : 'Nope');
+    return out(200, { lead: LOOKUP }, 'Lead found.');
   }
   out(404);
 });
@@ -96,4 +102,21 @@ test('today calling (dump 1): the caller\'s token, known filters passed on, the 
   await crmApi.dump1(userId); assert.equal(crm.calls.filter(c => c.startsWith('/leads/today-calling')).length, 2);   // never cached
   for (const [m, code] of [['403', 403], ['422', 422], ['odd', 502]]) { crm.dump1 = m; await assert.rejects(crmApi.dump1(userId), e => e.code === code && !!e.crm, m); }
   crm.dump1 = 'ok';
+});
+
+test('lead lookup: the caller\'s token, digits only, the answer as it came; "no lead" is found:false; failures are plain', async () => {
+  crm.calls.length = 0; crm.lookup = 'ok';
+  const r = await crmApi.lookup(userId, '+91 98765-43210');
+  assert.equal(r.found, true); assert.equal(r.message, 'Lead found.'); assert.deepEqual(r.data.lead, LOOKUP);
+  const url = crm.calls.find(c => c.startsWith('/leads/lookup')); assert.equal(url, '/leads/lookup?phone=919876543210');
+  assert.equal(crm.auth[url], 'Bearer acc');
+  const log = db.prepare("SELECT path, status FROM crm_api_log WHERE path LIKE '/leads/lookup%' ORDER BY id DESC").get();
+  assert.deepEqual({ ...log }, { path: '/leads/lookup', status: 200 });   // the phone is not written to the log
+  crm.lookup = '404'; const n = await crmApi.lookup(userId, '9876543210');
+  assert.equal(n.found, false); assert.equal(n.message, 'No lead found for this phone.');
+  crm.calls.length = 0; await assert.rejects(crmApi.lookup(userId, '12-34'), e => e.code === 422); assert.equal(crm.calls.length, 0);   // too short: the CRM is not asked
+  for (const [mode, code] of [['403', 403], ['422', 422], ['500', 502], ['odd', 502]]) {
+    crm.lookup = mode; await assert.rejects(crmApi.lookup(userId, '9876543210'), e => e.code === code && !!e.crm && e.message.length > 3, mode);
+  }
+  crm.lookup = 'ok';
 });
