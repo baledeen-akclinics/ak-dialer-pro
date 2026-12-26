@@ -65,3 +65,8 @@ Waiting on others:
 Confirmed by the owner on 2026-12-26: the order for incoming calls, the meaning of "Active", and that only managers place international calls.
 
 Known gap: the first time a patient known only by CRM ID rings us, the dialer cannot tell who it is, so the call goes to the priority list. After the CRM lookup on the desk recognises them, their own agent comes first.
+
+## Gateway work in progress
+The current state, open questions and next steps are in the file below. Read it before any work on calls or the gateway.
+
+@gateway-handoff.md
