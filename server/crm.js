@@ -7,6 +7,7 @@ const { db, getSetting, audit } = require('./db');
 const { localDateTime } = require('./engine');
 const { trace } = require('./trace');
 const auth = require('./auth');
+const crmApi = require('./crm-api');
 
 let pool = null, poolKey = '';
 async function getPool() {
@@ -18,9 +19,10 @@ async function getPool() {
 // ---------------- call logs → CRM API ----------------
 const iso = s => s ? s.slice(0, 10) + 'T' + s.slice(11, 19) + '+05:30' : undefined;
 const RESULT = { no_answer: 'no answer', busy: 'busy', rejected: 'declined', invalid_number: 'invalid number', network_failure: 'network problem', machine: 'answering machine', cancelled: 'cancelled' };
+const hms = s => { s = Math.max(0, Math.round(s || 0)); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(n => String(n).padStart(2, '0')).join(':'); };   // the CRM stores TIME (H:i:s)
 const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ''));
 function bodyOf(row, res, connected) {
-  return clean({ connection_status: connected ? 'connected' : 'not_connected', call_summary: res.comment, call_duration: connected ? Math.round((row.talk_sec || 0) + (row.hold_sec || 0)) : 0, lead_status: res.statusId, followup_date: iso(res.followup),
+  return clean({ connection_status: connected ? 'connected' : 'not_connected', call_summary: res.comment, call_duration: hms(connected ? (row.talk_sec || 0) + (row.hold_sec || 0) : 0), lead_status: res.statusId, followup_date: iso(res.followup),
     procedure_category_id: res.pc, cost_given_to_lead: res.cost, is_kd_case: res.kd, potential: res.pot, tentative_procedure_date: res.tpd, expected_patient_budget: res.budget, expected_procedure_date: res.epd });
 }
 // next try for a patient we did not reach: two hours from now or the date already set, inside the CRM's follow-up hours
@@ -47,7 +49,7 @@ function attach(engine) {
   engine.on('autolog', ({ call, result }) => {
     const lead = call.lead && db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id);
     if (!lead || !lead.crm_lead_id || getSetting('crm_mode') === 'off' || getSetting('crm_log_unconnected') === '0' || !campaignSyncs(call.campaignId)) return;
-    enqueue(call.id, lead, call.reservedFor || lead.assigned_user_id, bodyOf({}, { comment: `Not connected – ${RESULT[result] || result} (auto-logged by dialer)`, followup: result === 'invalid_number' ? null : nextFollowup(lead) }, false));
+    enqueue(call.id, lead, call.reservedFor || lead.assigned_user_id, bodyOf({}, { comment: `Not connected – ${RESULT[result] || result} (auto-logged by dialer)`, followup: result === 'invalid_number' || (crmApi.statusRule(lead.grade) || {}).appt ? null : nextFollowup(lead) }, false));
   });
   // The server stopped while a log was being sent. The CRM has no way to recognise a repeat, so a person decides.
   db.prepare("UPDATE crm_outbox SET state='failed', last_error=? WHERE state='sending'").run(MAYBE);
@@ -57,7 +59,10 @@ const MAYBE = 'No clear answer from the CRM. Check the patient’s call log ther
 const NOT_SENT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];   // the CRM was never reached
 const WAIT = [30, 60, 120, 300, 900, 3600];
 const safe = s => String(s || '').replace(/\d{8,}/g, '…').slice(0, 300);   // never keep a phone number from an error text
-function reason(b) { const f = b && (b.fields_error || b.errors); const t = f && typeof f === 'object' ? Object.values(f).flat().filter(x => typeof x === 'string').join(' ') : ''; return safe(t || b && b.message || 'The CRM refused this call log'); }
+function reason(b, status) {
+  if (status === 403) return 'The CRM does not let this agent save call logs (permission missing)';
+  if (status === 404) return 'This patient is no longer in the CRM';
+  const f = b && (b.fields_error || b.errors || (b.data && b.data.errors)); const t = f && typeof f === 'object' ? Object.values(f).flat().filter(x => typeof x === 'string').join(' ') : ''; return safe(t || b && b.message || 'The CRM refused this call log'); }
 let busy = false;
 async function work() {
   const mode = getSetting('crm_mode'); if (busy || mode === 'off') return; busy = true;
@@ -87,7 +92,7 @@ async function sendOne(r) {
   if ([401, 429, 500, 502, 503].includes(a.status)) return later(a.status === 401 ? 'The CRM did not accept the agent’s sign-in' : 'The CRM is busy or has a problem (' + a.status + ')');
   if (a.status === 0 && NOT_SENT.includes(a.error)) return later('The CRM could not be reached');
   if (a.status === 0 || a.status === 504 || a.status < 400) return fail(MAYBE);
-  fail(reason(a.body));
+  fail(reason(a.body, a.status));
 }
 const outbox = from => db.prepare("SELECT o.id, o.call_id, u.name agent, l.name lead_name, o.state, o.attempts, o.created_at, o.synced_at, o.crm_call_log_id, o.last_error error, o.body FROM crm_outbox o LEFT JOIN calls c ON c.id=o.call_id LEFT JOIN leads l ON l.id=c.lead_id LEFT JOIN users u ON u.id=o.author_user_id WHERE o.state IN ('pending','sending','failed','blocked') OR o.created_at>=? ORDER BY o.id DESC LIMIT 1000").all(from).map(r => Object.assign(r, { body: JSON.parse(r.body) }));
 const counts = from => Object.fromEntries(db.prepare("SELECT state, COUNT(*) n FROM crm_outbox WHERE state IN ('pending','sending','failed','blocked') OR created_at>=? GROUP BY state").all(from).map(r => [r.state, r.n]));

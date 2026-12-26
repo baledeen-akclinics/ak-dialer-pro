@@ -281,7 +281,7 @@ async function api(req, res, url) {
         return ok(res, { rows: rows.map(r => Object.assign(r, { phone: mask(r.phone, u) })), counts });
       }
       case 'history': { const rows = db.prepare('SELECT c.*, u.name agent FROM calls c LEFT JOIN users u ON u.id=c.user_id WHERE lead_id=? ORDER BY start DESC LIMIT 30').all(+Q.leadId); return ok(res, rows.map(r => Object.assign(r, { phone: mask(r.phone, u) }))); }
-      case 'calls': { const rows = db.prepare("SELECT c.*, l.name lead_name, l.crm_lead_id FROM calls c LEFT JOIN leads l ON l.id=c.lead_id WHERE c.user_id=? AND c.start>=? ORDER BY c.start DESC LIMIT 60").all(uid, reports.range({}).from); return ok(res, rows.map(r => Object.assign(r, { phone: mask(r.phone, u) }))); }
+      case 'calls': { const rows = db.prepare("SELECT c.*, l.name lead_name, l.crm_lead_id, (SELECT o.last_error FROM crm_outbox o WHERE o.call_id=c.id AND o.state IN ('failed','blocked','pending')) crm_error FROM calls c LEFT JOIN leads l ON l.id=c.lead_id WHERE c.user_id=? AND c.start>=? ORDER BY c.start DESC LIMIT 60").all(uid, reports.range({}).from); return ok(res, rows.map(r => Object.assign(r, { phone: mask(r.phone, u) }))); }
       case 'stats': return ok(res, reports.agentMetrics(u, reports.range({}).from, Date.now()));
       case 'qa': return ok(res, db.prepare('SELECT r.*, u.name reviewer, c.start call_start, c.talk_sec FROM qa_reviews r LEFT JOIN users u ON u.id=r.reviewer_id LEFT JOIN calls c ON c.id=r.call_id WHERE r.agent_id=? ORDER BY r.created_at DESC LIMIT 50').all(uid));
       case 'qa-ack': db.prepare('UPDATE qa_reviews SET agent_ack=1 WHERE id=? AND agent_id=?').run(+b.id, uid); return ok(res);

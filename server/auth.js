@@ -75,7 +75,7 @@ function record(userId, method, path, status, ms, error) {
   console.log(`[crm] ${method} ${p} → ${status || 'no answer'} in ${ms} ms${error ? ' — ' + error : ''}`);
 }
 function crmMessage(r) {
-  const b = r.body, f = b && (b.fields_error || b.errors);
+  const b = r.body, f = b && (b.fields_error || b.errors || (b.data && b.data.errors));   // the CRM puts field errors in data.errors
   const fields = f && typeof f === 'object' ? Object.values(f).flat().filter(x => typeof x === 'string').join(' ') : '';
   if (r.status === 0) return [503, 'CRM is not reachable — check the internet connection and try again'];
   if (r.status === 401) return [401, 'Your CRM sign-in has expired — sign out and sign in again'];

@@ -23,6 +23,9 @@ async function leadStatuses(userId) {
 }
 // ids the CRM marks as lost (no follow-up needed), from the last list fetched; null until one has been fetched
 function lostIds() { const c = cache.get(STATUSES); return c ? c.body.data.lead_statuses.filter(s => s.is_lost).map(s => s.id) : null; }
+// the CRM's follow-up rule for a status: max = latest follow-up in days from now (null = no limit); appt = the follow-up
+// is the appointment date, which the CRM sets itself (Grade 5), so the dialer sends none. null until the list is fetched.
+function statusRule(id) { const c = cache.get(STATUSES), s = c && c.body.data.lead_statuses.find(x => x.id === id); return s ? { max: +s.max_followup_days || null, appt: !!s.followup_locked_to_appointment } : null; }
 function knownStatus(id) { const c = cache.get(STATUSES); return !c || c.body.data.lead_statuses.some(s => s.id === id); }
 
 // GET /procedure-categories → { status, code, message, data: { procedure_categories: [{ id, name }] } }
@@ -120,4 +123,4 @@ async function callLogs(userId, crmLeadId, query = {}) {
   return body;
 }
 
-module.exports = { callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+module.exports = { statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };

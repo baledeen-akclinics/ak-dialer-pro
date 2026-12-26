@@ -6,6 +6,11 @@ const ST = { OFF: ['Logged out', 'var(--s-off)'], IDLE: ['Ready – waiting', 'v
 const STACK = ['TALK', 'HOLD', 'RING', 'ACW', 'BREAK', 'IDLE'];
 const LSTAT = { 1: 'G0 Not Contact So Far', 2: 'G1 Not Contacted', 3: 'G2 Contact in Future', 4: 'G3 Awaiting Photographs (Warm)', 5: 'G4 Photo Received (Hot)', 6: 'G5 Appointment Achieved', 7: 'G6 Walk-in Done', 8: 'G6B Deciding Phase', 9: 'G7 Token Money Awaited', 10: 'G8 Token Money Received', 11: 'G9 Procedure Date Confirmed', 12: 'G10 Procedure Done', 13: 'Lost: Wrong Enquiry', 14: 'Lost: Due to Budget', 15: 'Lost: Due to Quality', 16: 'Lost: Did Not Want Procedure', 17: 'Lost: Wrong Data', 18: 'Language Barrier (Telugu)', 19: 'Language Barrier (Kannada)', 20: 'Lost: Unsubscribed', 21: 'G6C Potential', 22: 'G11 Medicine Only' };
 const NO_FU = [13, 14, 15, 16, 17, 20];
+// the CRM's follow-up rule per grade (GET /leads/lead-statuses): max days ahead, or tied to the appointment (no follow-up sent)
+const FU_RULE = {};
+const fuRule = g => FU_RULE[g] || {};
+window.fuMaxDay = g => { const m = fuRule(g).max; if (!m) return ''; const t = new Date(Date.now() + m * 86400000); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; };
+const fuTooFar = (g, day, time) => { const m = fuRule(g).max; return m && new Date(day + 'T' + time) > new Date(Date.now() + m * 86400000) ? `For this grade the CRM allows a follow-up at most ${m} day${m > 1 ? 's' : ''} from now.` : ''; };
 const PCAT = { 1: 'Anti-ageing Treatments', 2: 'Pigmentation Treatment', 3: 'Laser Hair Removal', 4: 'Hair Transplant', 5: 'Hair Related Procedures', 6: 'Scar Treatment', 7: 'Other Treatment', 8: 'Cosmetic Surgery', 10: 'Beauty Services', 14: 'Acne Treatment', 17: 'Dermato Surgery', 18: 'DERMA' };
 const COSTS = { less_than_50k: '< ₹50k', '50k_to_80k': '₹50–80k', '80k_to_100k': '₹80k–1L', '100k_to_150k': '₹1–1.5L', no_cost_given: 'No cost given' };
 const TPD = { within_1_week: 'Within 1 week', after_1_week: 'After 1 week', within_15_days: 'Within 15 days', after_15_days: 'After 15 days', within_1_month: 'Within 1 month', after_1_month: 'After 1 month', after_3_months: 'After 3 months', after_6_months: 'After 6 months', after_1_year: 'After 1 year', not_sure: 'Not sure' };
@@ -119,6 +124,8 @@ async function loadGrades() {
     for (const k of Object.keys(LSTAT)) delete LSTAT[k];
     for (const s of list) LSTAT[s.id] = gradeName(s.name);
     NO_FU.length = 0; NO_FU.push(...list.filter(s => s.is_lost).map(s => s.id));
+    for (const k of Object.keys(FU_RULE)) delete FU_RULE[k];
+    for (const s of list) FU_RULE[s.id] = { max: +s.max_followup_days || null, appt: !!s.followup_locked_to_appointment };
   } catch (e) { toast('⚠ CRM grades: ' + e.message + ' — using the built-in list', 6000); }
 }
 // CRM GET /procedure-categories (through /api/crm/procedure-categories): the CRM's list becomes the wrap-up
@@ -300,7 +307,7 @@ async function saveCrm(endFirst) {
   if (['talk', 'hold'].includes(c.state) && !endFirst) { err.textContent = 'End the call first, or use “End call & save”.'; return; }
   const v = Object.fromEntries(new FormData(f)); const st = +v.statusId || null; const errs = [];
   if (!st) errs.push('select the grade'); if (!v.comment || v.comment.trim().length < 5) errs.push('write a comment');
-  let fu = null; if (st && !NO_FU.includes(st)) { if (!v.fud) errs.push('set a follow-up'); else { fu = `${v.fud} ${v.fut}:00`; if (new Date(v.fud + 'T' + v.fut) < new Date()) errs.push('follow-up must be in the future'); } }
+  let fu = null; if (st && !NO_FU.includes(st) && !fuRule(st).appt) { if (!v.fud) errs.push('set a follow-up'); else { fu = `${v.fud} ${v.fut}:00`; if (new Date(v.fud + 'T' + v.fut) < new Date()) errs.push('follow-up must be in the future'); else if (fuTooFar(st, v.fud, v.fut)) errs.push(fuTooFar(st, v.fud, v.fut).replace(/^For this grade the CRM allows/, 'for this grade the CRM allows').replace(/\.$/, '')); } }
   if (errs.length) { err.textContent = 'Please ' + errs.join(', ') + '.'; return; }
   try { await api('/api/agent/dispose', { body: { statusId: st, comment: v.comment.trim(), followup: fu, callbackPersonal: !!v.callbackPersonal, pc: +v.pc || null, pot: v.pot || null, cost: v.cost || null, tpd: v.tpd || null, budget: v.budget ? +v.budget : null, kd: v.kd || null, dnc: !!v.dnc } });
     toast('✅ Saved to CRM · ' + LSTAT[st] + (fu ? ' · follow-up ' + fu.slice(0, 16) : '')); DRAFT = { callId: null }; loadMyStats(); } catch (e) { err.textContent = e.message; }
@@ -329,7 +336,7 @@ VIEWS.mydata = async () => {
 VIEWS.mycalls = async () => {
   $('#main').innerHTML = '<h2>My Calls today</h2><div class="card" id="mcT">Loading…</div>';
   const rows = await api('/api/agent/calls');
-  $('#mcT').innerHTML = table('myc', [{ k: 'start', n: 'Time', l: 1, f: v => clk(v) }, { k: 'lead_name', n: 'Lead', l: 1 }, { k: 'phone', n: 'Mobile', l: 1 }, { k: 'direction', n: 'Dir', l: 1 }, { k: 'result', n: 'Result', l: 1 }, { k: 'talk_sec', n: 'Talk', f: mss }, { k: 'acw_sec', n: 'ACW', f: mss }, { k: 'status_id', n: 'Grade', l: 1, f: v => esc(LSTAT[v] || '') }, { k: 'followup', n: 'Follow-up', l: 1, f: v => esc(v ? v.slice(5, 16) : '') }, { k: 'comment', n: 'Comment', l: 1, f: v => esc((v || '').slice(0, 60)), tip: v => v }, { k: 'crm_state', n: 'CRM', l: 1, flag: v => v === 'missing' || v === 'failed' ? 'bad' : null }], rows);
+  $('#mcT').innerHTML = table('myc', [{ k: 'start', n: 'Time', l: 1, f: v => clk(v) }, { k: 'lead_name', n: 'Lead', l: 1 }, { k: 'phone', n: 'Mobile', l: 1 }, { k: 'direction', n: 'Dir', l: 1 }, { k: 'result', n: 'Result', l: 1 }, { k: 'talk_sec', n: 'Talk', f: mss }, { k: 'acw_sec', n: 'ACW', f: mss }, { k: 'status_id', n: 'Grade', l: 1, f: v => esc(LSTAT[v] || '') }, { k: 'followup', n: 'Follow-up', l: 1, f: v => esc(v ? v.slice(5, 16) : '') }, { k: 'comment', n: 'Comment', l: 1, f: v => esc((v || '').slice(0, 60)), tip: v => v }, { k: 'crm_state', n: 'CRM', l: 1, flag: v => v === 'missing' || v === 'failed' ? 'bad' : null, tip: (v, r) => r.crm_error || '' }], rows);
 };
 VIEWS.myqa = async () => {
   $('#main').innerHTML = '<h2>My QA Feedback</h2><p class="lead">Scores and comments from the quality team on your recorded calls. Acknowledge each one after reading.</p><div id="mq">Loading…</div>';

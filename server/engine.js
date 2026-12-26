@@ -776,11 +776,12 @@ function checkWrap(res = {}) {
   const st = Math.floor(+res.statusId) || 0, comment = String(res.comment || '').trim().slice(0, 2000), lost = isLost(st);
   if (st < 1 || st > 99 || !crmApi.knownStatus(st)) throw new Error('Select the lead status (grade)');
   if (comment.length < 5) throw new Error('Write a comment (5+ characters)');
-  let fu = null;
-  if (!lost) {
+  let fu = null; const rule = crmApi.statusRule(st);
+  if (!lost && !(rule && rule.appt)) {   // Grade 5: the CRM ties the follow-up to the appointment, none is sent
     const m = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)/.exec(String(res.followup || '')); if (!m) throw new Error('Set a follow-up date and time');
     const lo = getSetting('followup_min') || '10:00', hi = getSetting('followup_max') || '19:00'; if (m[2] < lo || m[2] > hi) throw new Error(`Choose a follow-up time between ${lo} and ${hi}`);
-    fu = m[1] + ' ' + m[2] + ':00'; if (!(Date.parse(fu.replace(' ', 'T') + '+05:30') > now())) throw new Error('Choose a follow-up time in the future');
+    fu = m[1] + ' ' + m[2] + ':00'; const fuMs = Date.parse(fu.replace(' ', 'T') + '+05:30'); if (!(fuMs > now())) throw new Error('Choose a follow-up time in the future');
+    if (rule && rule.max && fuMs > now() + rule.max * 86400000) throw new Error(`For this grade the CRM allows a follow-up at most ${rule.max} day${rule.max > 1 ? 's' : ''} from now`);
   }
   if (st === 21 && (!res.tpd || !(+res.budget > 0) || !/^\d{4}-\d\d-\d\d$/.test(res.epd || ''))) throw new Error('For grade 6C, fill in the likely time, the budget and the expected procedure date');
   return Object.assign({}, res, { statusId: st, comment, followup: fu, newName: res.newName ? String(res.newName).trim().slice(0, 80) : null });
