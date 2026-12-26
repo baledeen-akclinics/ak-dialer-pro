@@ -162,4 +162,14 @@ async function endBreak(userId) {
   return body;
 }
 
-module.exports = { endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+// GET /user-breaks/current → { data: { has_active_break: true|false, break: { id, break_reason, break_reason_label, start_time, … } | null } }
+async function currentBreak(userId) {
+  const body = await auth.crmCall(userId, 'GET', '/user-breaks/current', { timeout: 10000 });
+  const d = body && body.data;
+  if (!d || typeof d.has_active_break !== 'boolean' || (d.has_active_break && !(d.break && Number.isInteger(d.break.id)))) {
+    const e = new HttpError(502, 'The CRM sent the current break in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  return body;
+}
+
+module.exports = { currentBreak, endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };

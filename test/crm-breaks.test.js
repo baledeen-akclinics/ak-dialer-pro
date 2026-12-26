@@ -11,12 +11,19 @@ const crmApi = require('../server/crm-api');
 const crmBreaks = require('../server/crm-breaks');
 
 const BREAKS = [{ value: 'meeting_with_tl', label: 'Meeting With TL', max_duration_minutes: null }, { value: 'tea_break', label: 'Tea Break', max_duration_minutes: 15 }];
-const crm = { start: 'ok', end: 'ok', sent: [], order: [] };
+const crm = { start: 'ok', end: 'ok', current: 'none', sent: [], order: [] };
 const server = http.createServer(async (req, res) => {
   let d = ''; for await (const c of req) d += c;
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
   if (req.url === '/auth/login') return out(200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { id: 801, name: 'Break Agent', email: 'break@example.com', is_active: true, roles: ['Telecaller'] } });
   if (req.url === '/user-breaks/reasons') return out(200, { break_reasons: BREAKS }, 'Break reasons retrieved successfully.');
+  if (req.url === '/user-breaks/current') {
+    crm.order.push('current');
+    if (crm.current === 'odd') return out(200, { active: 1 });
+    if (crm.current === 'open') return out(200, { has_active_break: true, break: { id: 77, break_reason: 'tea_break', break_reason_label: 'Tea Break', start_time: '2026-12-26T10:15:00+05:30', end_time: null, is_active: true } }, 'Current break retrieved successfully.');
+    if (crm.current !== 'none') return out(+crm.current);
+    return out(200, { has_active_break: false, break: null }, 'Current break retrieved successfully.');
+  }
   if (req.url === '/user-breaks/end') {
     crm.order.push('end');
     if (crm.end === 'none') return out(422, { errors: {} }, 'You do not have an active break.');
@@ -101,4 +108,29 @@ test('end: nothing is sent for a break the CRM never had (dry run, or over befor
   await takeBreak('Tea Break', 'ok', 'dry_run'); dbm.setSetting('crm_mode', 'live'); crm.order.length = 0;
   engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, []);
   engine.pause(agent.id, 'Tea Break'); engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, [], 'a break of no length is not sent');
+});
+
+async function signInAgain(current, mode = 'live') {
+  engine.ready(agent.id); await agent.crmQueue; engine.logout(agent.id); await agent.crmQueue;
+  dbm.setSetting('crm_mode', mode); crm.current = current; crm.order.length = 0; signIn(engine, agent, camp); await agent.crmQueue;
+}
+test('sign-in: a break still open in the CRM is shown; "End it in the CRM" ends it there', async () => {
+  await signInAgain('open'); assert.deepEqual(crm.order, ['current']);
+  assert.equal(agent.crmOpenBreak.label, 'Tea Break'); assert.equal(agent.crmOpenBreak.crmId, 77); assert.equal(agent.crmOpenBreak.since, Date.parse('2026-12-26T10:15:00+05:30'));
+  await crmBreaks.closeOpen(engine, agent.id); assert.deepEqual(crm.order, ['current', 'end']); assert.equal(agent.crmOpenBreak, null);
+  assert.throws(() => crmBreaks.closeOpen(engine, agent.id), /Nothing to end/);
+});
+test('sign-in: "Continue this break" goes on with it here; going ready then ends it in the CRM', async () => {
+  await signInAgain('open'); crm.start = 'active';
+  engine.pause(agent.id, agent.crmOpenBreak.label); await agent.crmQueue;
+  assert.equal(agent.crmOpenBreak, null); assert.equal(agent.crmBreak.state, 'already');
+  engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, ['current', 'start:tea_break', 'end']); crm.start = 'ok';
+});
+test('sign-in: no break open shows nothing; a failed check can be checked again; dry run does not ask', async () => {
+  await signInAgain('none'); assert.equal(agent.crmOpenBreak, null); assert.deepEqual(crm.order, ['current']);
+  await signInAgain('500'); assert.match(agent.crmOpenBreak.error, /CRM had a problem/);
+  crm.current = 'odd'; await crmBreaks.recheck(engine, agent.id); assert.match(agent.crmOpenBreak.error, /form the dialer does not know/);
+  crm.current = 'none'; await crmBreaks.recheck(engine, agent.id); assert.equal(agent.crmOpenBreak, null);
+  await signInAgain('open', 'dry_run'); assert.deepEqual(crm.order, []); assert.equal(agent.crmOpenBreak, null);
+  dbm.setSetting('crm_mode', 'live');
 });

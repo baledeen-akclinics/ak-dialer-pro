@@ -221,6 +221,7 @@ class Engine extends EventEmitter {
     this.emit('change');
     const newBreak = st === S.BREAK && (was !== S.BREAK || wasReason !== a.reason);
     if (was === S.BREAK && (st !== S.BREAK || newBreak)) this.emit('breakEnd', a);   // the CRM is told (crm-breaks.js), end before the next start
+    if (was === S.OFF && st !== S.OFF) this.emit('seatOn', a);   // signed in: is a CRM break still open? (crm-breaks.js)
     if (newBreak) this.emit('breakStart', a);
   }
   // a manager changed an agent's state: the time line keeps who

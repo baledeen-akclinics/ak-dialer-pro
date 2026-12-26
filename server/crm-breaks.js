@@ -9,8 +9,31 @@ const crmApi = require('./crm-api');
 const open = new Map();   // userId → true while the CRM has a break this dialer started (or found already running)
 const inOrder = (a, fn) => (a.crmQueue = (a.crmQueue || Promise.resolve()).then(fn).catch(e => console.error('[crm] break', e.message)));
 function attach(engine) {
-  engine.on('breakStart', a => { if (!a.bot) { const since = a.since, reason = a.reason; a.crmBreakEnd = null; inOrder(a, () => start(engine, a, since, reason)); } });
+  engine.on('seatOn', a => { if (!a.bot) { a.crmOpenBreak = null; inOrder(a, () => check(engine, a)); } });
+  engine.on('breakStart', a => { if (!a.bot) { const since = a.since, reason = a.reason; a.crmBreakEnd = null; a.crmOpenBreak = null; inOrder(a, () => start(engine, a, since, reason)); } });
   engine.on('breakEnd', a => { if (!a.bot) inOrder(a, () => end(engine, a)); });
+}
+// at sign-in (and so after a dialer restart): the CRM may still have a break open from before. The desk then offers to go on
+// with it here or end it in the CRM (a.crmOpenBreak). Only in live mode: in a dry run the dialer does not touch CRM breaks.
+const isCrmAgent = a => { const u = db.prepare('SELECT auth_source FROM users WHERE id=?').get(a.id); return !!u && u.auth_source === 'crm'; };
+async function check(engine, a) {
+  if (!isCrmAgent(a) || getSetting('crm_mode') !== 'live') return;
+  const set = v => { a.crmOpenBreak = v && Object.assign({ at: Date.now() }, v); engine.emit('change'); };
+  let r; try { r = await crmApi.currentBreak(a.id); } catch (e) { return set({ error: e.message }); }
+  if (!r.data.has_active_break) { open.delete(a.id); return set(null); }
+  const b = r.data.break; open.set(a.id, true);
+  if (a.state === 'BREAK') { a.crmBreak = { state: 'on', crmId: b.id, at: Date.now() }; return set(null); }   // already on a break here
+  set({ label: (b.break_reason_label || crmApi.breakLabel(b.break_reason) || b.break_reason || 'Break').trim(), since: Date.parse(b.start_time) || null, crmId: b.id });
+}
+// the desk's "Check again" (the check failed) and "End it in the CRM" (a break left open there)
+function recheck(engine, userId) {
+  const a = engine.agents.get(userId); if (!a || a.state === 'OFF') throw new Error('Sign in first');
+  return inOrder(a, () => check(engine, a));
+}
+function closeOpen(engine, userId) {
+  const a = engine.agents.get(userId);
+  if (!a || !a.crmOpenBreak || !a.crmOpenBreak.crmId || a.state === 'BREAK') throw new Error('Nothing to end');
+  return inOrder(a, async () => { await end(engine, a); a.crmOpenBreak = null; engine.emit('change'); });
 }
 async function end(engine, a) {
   if (!open.get(a.id)) return; open.delete(a.id);
@@ -24,7 +47,7 @@ async function end(engine, a) {
 async function start(engine, a, since = a.since, reason = a.reason) {
   const set = v => { if (a.state === 'BREAK' && a.since === since) { a.crmBreak = Object.assign({ at: Date.now() }, v); engine.emit('change'); } };   // only for the break it was sent for
   if (a.state !== 'BREAK' || a.since !== since) return;   // over before its turn came: nothing to start (or end)
-  const u = db.prepare('SELECT auth_source FROM users WHERE id=?').get(a.id); if (!u || u.auth_source !== 'crm') return;
+  if (!isCrmAgent(a)) return;
   const mode = getSetting('crm_mode'); if (mode === 'off') return;
   if (mode !== 'live') return set({ state: 'dry_run', msg: 'Not sent to the CRM (CRM mode is dry run)' });
   set({ state: 'sending' });
@@ -52,4 +75,4 @@ function retryEnd(engine, userId) {
   if (!a || !a.crmBreakEnd || a.state === 'BREAK') throw new Error('Nothing to send again');
   return inOrder(a, () => end(engine, a));
 }
-module.exports = { attach, retry, retryEnd, start, _open: open };
+module.exports = { attach, retry, retryEnd, recheck, closeOpen, start, _open: open };
