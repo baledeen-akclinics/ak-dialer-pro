@@ -19,13 +19,13 @@
   }
   function sync() {
     if (!SNAP || !SNAP.me || !isCaller(ME)) return; const m = SNAP.me, c = SNAP.call, pv = SNAP.preview, p = phaseOf(), t = now(), skew = t - SNAP.t;   // the PC clock may differ from the server's
-    const lead = pv ? pv.lead : SNAP.lead, k = [p, c && c.id, c && c.leg, c && c.state, lead && lead.id, pv && pv.held, m.session && Object.values(m.session).join(), m.reason, m.failed && m.failed.callId, (SNAP.notes || []).length, m.pauseAfterCall, m.crmBreak && m.crmBreak.state + m.crmBreak.at, m.crmBreakEnd && m.crmBreakEnd.at, m.crmOpenBreak && m.crmOpenBreak.at].join('|');
+    const lead = pv ? pv.lead : SNAP.lead, k = [p, c && c.id, c && c.leg, c && c.state, lead && lead.id, pv && pv.held, m.session && Object.values(m.session).join(), m.reason, m.failed && m.failed.callId, (SNAP.notes || []).length, m.pauseAfterCall, m.crmBreak && m.crmBreak.state + m.crmBreak.at, m.crmBreakEnd && m.crmBreakEnd.at, m.crmOpenBreak && m.crmOpenBreak.at, m.crmBoard && m.crmBoard.error, m.crmBeat && m.crmBeat.error].join('|');
     D.peers = SNAP.peers; if (pv) pvPresence();
     if (m.sessionEnd && m.sessionEnd.at !== endSeen) { if (endSeen !== null || t - skew - m.sessionEnd.at < 5000) { const x = { empty: 'Session finished: no more patients in this list', hours: 'Calling hours are over, so the session has ended', softphone: 'The session stopped because your softphone did not answer' }[m.sessionEnd.reason]; if (x) toast(x, 6000); } endSeen = m.sessionEnd.at; } else if (endSeen === null) endSeen = 0;
     if (k !== key) {
       if (was === 'incoming' && p === 'ready') toast('That call was not answered. It went to the next free agent.', 6000);
       key = k; if (p !== was && ['ready', 'failed', 'wrap'].includes(p)) queueAt = 0;
-      Object.assign(D, { phase: p, session: m.session, breakReason: m.reason || 'Break', crmBreak: m.crmBreak || null, crmBreakEnd: m.crmBreakEnd || null, crmOpenBreak: m.crmOpenBreak || null, wrapLimit: SNAP.wrapup || 90, result: m.failed && m.failed.result, notes: SNAP.notes || [], script: (pv ? pv.script : SNAP.script) || '',
+      Object.assign(D, { phase: p, session: m.session, breakReason: m.reason || 'Break', crmBreak: m.crmBreak || null, crmBreakEnd: m.crmBreakEnd || null, crmOpenBreak: m.crmOpenBreak || null, crmBoard: m.crmBoard || null, crmBeat: m.crmBeat || null, wrapLimit: SNAP.wrapup || 90, result: m.failed && m.failed.result, notes: SNAP.notes || [], script: (pv ? pv.script : SNAP.script) || '',
         since: (p === 'wrap' && c.end ? c.end : p === 'failed' ? m.failed.at : m.since) + skew, step: c && c.leg === 'agent' ? 0 : 1,
         lead: lead ? Object.assign({}, lead, { history: history(lead) }) : c ? { id: null, name: null, phone: c.phone, history: [] } : D.phase === p ? D.lead : null });
       if (!D.lead && ['offer', 'dial', 'incoming', 'talk', 'hold', 'wrap', 'failed'].includes(p)) D.lead = { id: null, name: null, phone: '', history: [] };

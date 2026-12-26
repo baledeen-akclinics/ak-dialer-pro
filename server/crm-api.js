@@ -172,4 +172,22 @@ async function currentBreak(userId) {
   return body;
 }
 
-module.exports = { currentBreak, endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+// Agent live status for the CRM's live agents board. All three answer { data: { status: { status: 'idle', status_label,
+// meta, status_changed_at, last_seen_at } } }; GET also gives allowed_statuses { offline, idle, ringing, on_call, wrap_up }.
+const AGENT_STATUSES = ['offline', 'idle', 'ringing', 'on_call', 'wrap_up'];
+function agentStatusBody(body, what) {
+  const s = body && body.data && body.data.status;
+  if (!s || typeof s.status !== 'string') { const e = new HttpError(502, `The CRM sent ${what} in a form the dialer does not know`); e.crm = body; throw e; }
+  return body;
+}
+// GET /agent/status
+async function agentStatus(userId) { return agentStatusBody(await auth.crmCall(userId, 'GET', '/agent/status', { timeout: 10000 }), 'the agent status'); }
+// PUT /agent/status { status, meta }
+async function setAgentStatus(userId, status, meta) {
+  if (!AGENT_STATUSES.includes(status)) throw new HttpError(400, 'Unknown agent status ' + status);
+  return agentStatusBody(await auth.crmCall(userId, 'PUT', '/agent/status', { body: { status, meta: meta || null }, timeout: 10000 }), 'the agent status');
+}
+// POST /agent/heartbeat (no body): the CRM keeps last_seen_at
+async function heartbeat(userId) { return agentStatusBody(await auth.crmCall(userId, 'POST', '/agent/heartbeat', { timeout: 10000 }), 'the heartbeat'); }
+
+module.exports = { AGENT_STATUSES, agentStatus, setAgentStatus, heartbeat, currentBreak, endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
