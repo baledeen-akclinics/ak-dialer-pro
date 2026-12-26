@@ -97,6 +97,34 @@ test('QA can save a review of a call', async () => {
   assert.ok((await get('qa', '/api/qa/reviews')).some(x => x.call_id === 'C-MINE'));
 });
 
+test('leads: an agent creates and edits their own; another team cannot open them; the phone stays masked', async () => {
+  const camp = db.prepare('SELECT campaign_id c FROM campaign_agents WHERE user_id=?').get(id.agent).c, send = async (who, url, b) => { const r = await call(who, 'POST', url, b); return { code: r.status, data: await r.json() }; };
+  const made = await send('agent', '/api/leads', { name: 'Asha Rao', phone: '+91 60000 00001', campaign_id: camp, city: 'Delhi' }); assert.equal(made.code, 200); const url = '/api/leads/' + made.data.id;
+  assert.equal((await send('agent', '/api/leads', { name: 'Again', phone: '6000000001', campaign_id: camp })).code, 409); assert.equal((await send('sup', '/api/leads', { name: 'X', phone: '6000000002', campaign_id: camp })).code, 403);
+  assert.equal((await send('mgr', url, { city: 'Mohali' })).code, 200);
+  const l = await get('agent', url); assert.equal(l.lead.city, 'Mohali'); assert.equal(l.lead.phone, 'xxxxxx0001'); assert.deepEqual([l.history[0].what, l.history[0].from, l.history[0].to], ['City', 'Delhi', 'Mohali']);
+  const theirs = db.prepare('SELECT id FROM leads WHERE assigned_user_id=?').get(id.other); for (const who of ['agent', 'mgr']) { assert.equal((await call(who, 'GET', '/api/leads/' + theirs.id)).status, 403); assert.equal((await send(who, '/api/leads/' + theirs.id, { city: 'X' })).code, 403); }
+  assert.equal((await call('qa', 'GET', url)).status, 403); assert.equal((await call('nobody', 'GET', url)).status, 401);
+});
+
+test('My Data: every campaign count opens exactly that many leads', async () => {
+  const { campaigns } = await get('agent', '/api/agent/leads?filter=due'); assert.ok(campaigns.length);
+  for (const c of campaigns) for (const [tab, k] of [['fresh', 'fresh'], ['due', 'due'], ['callbacks', 'callbacks'], ['open', 'open'], ['closed', 'closed'], ['all', 'total']]) {
+    const { rows } = await get('agent', `/api/agent/leads?filter=${tab}&campaignId=${c.id}`); assert.equal(rows.length, Math.min(300, c[k]), c.name + ' ' + tab);
+  }
+});
+
+test('a lead called by its CRM id: every role sees only the hidden number, and it can be put on the do-not-call list', async () => {
+  const lead = Number(db.prepare("INSERT INTO leads(campaign_id,crm_lead_id,name,phone,phone_masked,grade,assigned_user_id,status,created_at) VALUES(1,900,'Hidden Patient','#900','98781*****',1,?,'new',1)").run(id.agent).lastInsertRowid);
+  for (const who of ['agent', 'mgr', 'admin']) assert.equal((await get(who, '/api/leads/' + lead)).lead.phone, '98781*****');
+  assert.equal((await get('agent', '/api/agent/leads?filter=all&q=Hidden')).rows[0].phone, '98781*****'); assert.equal((await get('agent', '/api/me')).callById, true, 'the simulator needs no number');
+  assert.equal((await call('agent', 'POST', '/api/agent/dial-crm', { crmLeadId: 900 })).status, 409, 'only a row of their own CRM list');
+  db.prepare("UPDATE users SET auth_source='crm' WHERE id=?").run(id.agent);
+  try { const r = await get('agent', '/api/crm/lookup?leadId=' + lead); assert.deepEqual([r.found, r.data.lead.id, r.data.lead.mobile], [true, 900, '98781*****']); } finally { db.prepare("UPDATE users SET auth_source='local' WHERE id=?").run(id.agent); }
+  assert.equal((await call('admin', 'POST', '/api/dnc', { phones: '#900' })).status, 200); assert.equal(db.prepare('SELECT status FROM leads WHERE id=?').get(lead).status, 'dnc'); assert.ok((await get('admin', '/api/dnc')).some(r => r.phone === 'CRM #900'));
+  assert.equal((await call('admin', 'DELETE', '/api/dnc', { phones: '#900' })).status, 200); assert.equal(db.prepare("SELECT COUNT(*) n FROM dnc WHERE phone='#900'").get().n, 0);
+});
+
 test('sign out everywhere ends the session at once', async () => {
   assert.equal((await call('admin', 'POST', `/api/users/${id.agent}/signout-all`, {})).status, 200);
   assert.equal((await call('agent', 'GET', '/api/me')).status, 401);

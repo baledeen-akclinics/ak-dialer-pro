@@ -12,7 +12,10 @@ const RES = {
   invalid_number: ['Invalid number', 'bad', 'This number does not exist, so the lead will be closed.'], network_failure: ['Network problem', 'bad', 'The SIM could not place the call. It will be tried again in 10 minutes from another SIM.'],
   dropped: ['Dropped', 'bad', 'The network cut the call.'], abandoned: ['Patient hung up waiting', 'bad', ''], missed: ['Missed by agent', 'bad', ''], cancelled: ['Cancelled', 'off', ''], machine: ['Answering machine', 'off', ''], transferred: ['Transferred', 'off', ''], interrupted: ['Interrupted', 'bad', ''],
   agent_no_answer: ['Your softphone did not answer', 'bad', 'Check that MicroSIP is open and shows “Online”, then call again. This does not count as an attempt.'],
+  crm_no_number: ['The CRM did not give the number', 'bad', 'The patient was not called. Try again in a minute; if it keeps happening, tell your manager. This does not count as an attempt.'],
+  crm_dnc: ['On the Do-Not-Call list', 'bad', 'This patient asked not to be called, so no call was made.'],
 };
+const NOCALL = ['agent_no_answer', 'crm_no_number', 'crm_dnc'];   // the patient's phone never rang
 RES.invalid = RES.invalid_number; RES.congestion = RES.network_failure;
 const resName = r => (RES[r] || [r])[0];
 const resPill = r => `<span class="rp ${(RES[r] || [, 'off'])[1]}">${esc(resName(r))}</span>`;
@@ -107,8 +110,8 @@ function deskRender() {
   $('#dkSide').innerHTML = deskSide(d); deskTick();
 }
 // ---- CRM Today Calling (GET /leads/today-calling/dump-1 through /api/crm/dump-1) ----
-// The caller's own queue as the CRM orders it. Numbers come masked for Telecallers (98781*****): Call stays off
-// for those until the CRM offers a way for the dialer to get the number to dial; a full number can be called.
+// The caller's own queue as the CRM orders it. Numbers come masked for Telecallers (98781*****): Call sends
+// only the CRM lead id and the server places the call (server/crm-dial.js). Off on real lines until the CRM offers that.
 const DK1 = { rows: [], meta: null, err: '', at: 0, loading: false, off: false, tab: 'todo' };
 async function loadDump1() {
   DK1.loading = true; DK1.err = ''; deskRender();
@@ -121,15 +124,15 @@ const dialable = m => /^\d{10}$/.test(String(m || '').replace(/\D/g, '')) && !/[
 function dump1Card() {
   if (DK1.off) return '';
   const tabs = { todo: ['Not called today', l => !l.called_today], done: ['Called today', l => l.called_today] }, rows = DK1.rows.filter(tabs[DK1.tab][1]);
-  const masked = DK1.rows.some(l => l.mobile && !dialable(l.mobile));
+  const byId = CFG.callById, masked = !byId && DK1.rows.some(l => l.mobile && !dialable(l.mobile));   // a hidden number is called by its CRM id
   const head = `<h3>Today Calling <span class="sub">from the CRM (Dump 1)${DK1.meta ? ' · ' + DK1.meta.total + ' leads' + (DK1.meta.total > DK1.rows.length ? ', first ' + DK1.rows.length + ' shown' : '') : ''}${DK1.at ? ' · updated ' + clk(DK1.at) : ''}</span><span class="r"><button class="btn sm" ${DK1.loading ? 'disabled' : ''} onclick="loadDump1()">${DK1.loading ? 'Loading…' : 'Refresh'}</button></span></h3>`;
   if (DK1.err) return `<div class="card gap">${head}<div class="empty"><b>Could not load the CRM list</b><p>${esc(DK1.err)}</p></div></div>`;
   if (!DK1.at) return `<div class="card gap">${head}<div class="empty">Loading…</div></div>`;
   return `<div class="card gap">${head}
    <div class="sctabs flat">${Object.entries(tabs).map(([k, [n, fn]]) => `<button class="${DK1.tab === k ? 'on' : ''}" onclick="DK1.tab='${k}';deskRender()">${n} <em>${DK1.rows.filter(fn).length}</em></button>`).join('')}</div>
-   ${masked ? '<p class="muted">The CRM hides these phone numbers from your account, so they cannot be called from here yet.</p>' : ''}
-   ${rows.length ? `<div class="ql">${rows.map(l => { const g = l.lead_status && l.lead_status.id, ok = dialable(l.mobile);
-     return `<div>${gradeTag(g)}<div><b>${esc(l.name)}</b> <span class="muted num">${esc(l.mobile || 'no number')}</span><small>${l.followup_date ? 'Follow-up ' + esc(fuText(l.followup_date.slice(0, 16).replace('T', ' '))) : 'No follow-up set'}${l.lead_source ? ' · ' + esc(l.lead_source) : ''}${l.today_call_status ? ' · today: ' + esc(l.today_call_status.replace('_', ' ')) : ''} · CRM #${l.id}</small></div><span class="muted pr">${esc((l.procedure_category && l.procedure_category.name) || '')}</span><button class="btn sm good" ${ok ? `onclick="deskAct('dialNumber','${esc(String(l.mobile).replace(/\D/g, ''))}')"` : 'disabled title="The CRM hides this number from your account"'}>${ico('phone')}Call</button></div>`; }).join('')}</div>` : '<div class="empty">Nothing in this list right now.</div>'}</div>`;
+   ${masked ? '<p class="muted">Patients with a hidden number cannot be called yet: the CRM has to switch on calling by lead ID.</p>' : ''}
+   ${rows.length ? `<div class="ql">${rows.map(l => { const g = l.lead_status && l.lead_status.id, ok = dialable(l.mobile) || (byId && l.mobile);
+     return `<div>${gradeTag(g)}<div><b>${esc(l.name)}</b> <span class="muted num">${esc(l.mobile || 'no number')}</span><small>${l.followup_date ? 'Follow-up ' + esc(fuText(l.followup_date.slice(0, 16).replace('T', ' '))) : 'No follow-up set'}${l.lead_source ? ' · ' + esc(l.lead_source) : ''}${l.today_call_status ? ' · today: ' + esc(l.today_call_status.replace('_', ' ')) : ''} · CRM #${l.id}</small></div><span class="muted pr">${esc((l.procedure_category && l.procedure_category.name) || '')}</span><button class="btn sm good" ${ok ? `onclick="deskAct('callCrm',${l.id})"` : `disabled title="${l.mobile ? 'The CRM cannot place calls by lead ID yet' : 'No number in the CRM'}"`}>${ico('phone')}Call</button></div>`; }).join('')}</div>` : '<div class="empty">Nothing in this list right now.</div>'}</div>`;
 }
 // ---- CRM lead lookup (GET /leads/lookup?phone= through /api/crm/lookup?leadId=) ----
 // Who the patient on the desk (or a missed call) is in the CRM: the server looks up the number of a dialer lead this
@@ -155,11 +158,11 @@ async function loadHistory(id, redraw, page) {
   h.loading = false; if (LK.get(id) === c) redraw();
 }
 window.loadHistory = loadHistory;
-const hms = v => { const m = /^(\d+):(\d\d):(\d\d)$/.exec(String(v || '')); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : null; };
+const crmSecs = v => { const m = /^(\d+):(\d\d):(\d\d)$/.exec(String(v || '')); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : null; };
 function crmHistory(id, c, redraw) {
   const h = c.logs; if (!h) return '';
   const more = h.meta && h.meta.page < h.meta.last_page;
-  const rows = h.rows.map(x => { const s = hms(x.call_duration), good = x.call_status === 'connected';
+  const rows = h.rows.map(x => { const s = crmSecs(x.call_duration), good = x.call_status === 'connected';
     return `<div><span class="rp ${good ? 'good' : 'bad'}">${esc(x.call_status_label || x.call_status || '–')}</span><div><b>${esc(crmDate(x.call_date) || '–')}</b>${s != null ? ' <span class="muted">· ' + dur(s) + '</span>' : ''}${x.called_by && x.called_by.name ? ' <span class="muted">· ' + esc(x.called_by.name) + '</span>' : ''}<small>${[x.lead_status && x.lead_status.name, x.procedure_category && x.procedure_category.name, x.cost_given_label, x.followup_date && 'follow-up ' + crmDate(x.followup_date)].filter(Boolean).map(esc).join(' · ')}${x.description ? '<br>' + esc(x.description) : ''}</small></div></div>`; }).join('');
   return `<h4 class="gapt">Call history <span class="sub">${h.meta ? plural(h.meta.total, 'call') + ' in the CRM' : ''}</span></h4>
     ${h.err ? `<div class="empty"><b>Could not load the call history</b><p>${esc(h.err)}</p><button class="btn sm" onclick="loadHistory(${id},${redraw},${(h.meta ? h.meta.page : 0) + 1})">Try again</button></div>` : ''}
@@ -189,8 +192,8 @@ function crmMiss(id) {
   if (!c.found) return '<div class="muted">Not in the CRM</div>';
   return `<div class="muted">CRM #${c.lead.id} · ${esc(c.lead.name)}${c.lead.lead_status_name ? ' · ' + esc(c.lead.lead_status_name) : ''}${c.lead.lead_owner_name ? ' · ' + esc(c.lead.lead_owner_name) : ''}</div>`;
 }
-const leadHead = (l, extra) => `<div class="lh"><div class="av">${esc(l.name ? l.name.split(' ').map(w => w[0]).join('').slice(0, 2) : '?')}</div><div><h2>${esc(l.name || 'New caller')}</h2><div class="num">${esc(l.phone)}</div></div><span class="sp"></span>${extra || ''}</div>`;
-const leadFacts = l => `<dl class="facts"><div><dt>Grade</dt><dd>${gradeTag(l.grade)} ${esc(gradeText(l.grade))}</dd></div><div><dt>Interested in</dt><dd>${esc(l.procedure || '–')}</dd></div><div><dt>Came from</dt><dd>${esc(l.source || '–')}</dd></div><div><dt>City</dt><dd>${esc(l.city || '–')}</dd></div><div><dt>Follow-up due</dt><dd>${esc(l.followup_at ? fuText(l.followup_at) : 'None set')}</dd></div><div><dt>Attempts so far</dt><dd>${l.attempts || 0}</dd></div>${l.last_comment ? `<div class="wide"><dt>Last note</dt><dd>${esc(l.last_comment)}</dd></div>` : ''}</dl>`;
+const leadHead = (l, extra) => `<div class="lh"><div class="av">${esc(l.name ? l.name.split(' ').map(w => w[0]).join('').slice(0, 2) : '?')}</div><div><h2>${esc(l.name || 'New caller')}</h2><div class="num">${esc(l.phone)}</div></div><span class="sp"></span>${l.id && ['talk', 'hold', 'wrap', 'failed'].includes(DESK.phase) ? `<button class="btn sm" onclick="leadForm(${l.id})">${l.name ? 'Edit details' : 'Create lead'}</button>` : ''}${extra || ''}</div>`;
+const leadFacts = l => `<dl class="facts"><div><dt>Grade</dt><dd>${gradeTag(l.grade)} ${esc(gradeText(l.grade))}</dd></div><div><dt>Interested in</dt><dd>${esc(l.procedure || '–')}</dd></div><div><dt>Came from</dt><dd>${esc(l.source || '–')}</dd></div><div><dt>City</dt><dd>${esc(l.city || '–')}</dd></div><div><dt>Follow-up due</dt><dd>${esc(l.followup_at ? fuText(l.followup_at) : 'None set')}</dd></div><div><dt>Attempts so far</dt><dd>${l.attempts || 0}</dd></div>${l.last_comment ? `<div class="wide"><dt>Last note</dt><dd>${esc(l.last_comment)}</dd></div>` : ''}${l.notes ? `<div class="wide"><dt>Notes on this patient</dt><dd>${esc(l.notes)}</dd></div>` : ''}</dl>`;
 const fuText = s => { const d = new Date(s.replace(' ', 'T')); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + s.slice(11, 16); };
 // what the CRM said about this break (POST /user-breaks/start, sent by the server when the break began)
 const crmBreakNote = b => !b ? '' : b.state === 'sending' ? '<p class="muted">Telling the CRM…</p>'
@@ -209,7 +212,7 @@ const STAGE = {
     const s = ['Your softphone', 'Patient’s phone', 'Connected']; return `<div class="card stage">${leadHead(d.lead, d.call.sim ? `<span class="muted">From SIM ${d.call.sim}</span>` : '')}<ol class="steps">${s.map((n, i) => `<li class="${i < d.step ? 'done' : i === d.step ? 'on' : ''}">${i < d.step ? ico('check') : `<i>${i + 1}</i>`}<span>${n}${i === d.step ? '<small>ringing…</small>' : ''}</span></li>`).join('')}</ol>${leadFacts(d.lead)}<div class="acts"><button class="btn bad lg" onclick="deskAct('cancel')">${ico('end')}Cancel call</button></div></div>`; },
   incoming: d => `<div class="card stage incoming">${leadHead(d.lead, `<div class="ring" style="--p:0"><b data-left></b><small>sec</small></div>`)}${d.lead.id ? leadFacts(d.lead) : '<p class="lead">This number is not in the CRM. You can create a lead in the wrap-up.</p>'}<div class="acts"><button class="btn good lg" onclick="deskAct('answer')">${ico('phone')}Answer</button><button class="btn bad lg" onclick="deskAct('decline')">Decline</button><span class="muted">If you do not answer, the call goes to the next free agent.</span></div></div>`,
   talk: d => callStage(d), hold: d => callStage(d),
-  failed: d => { const r = RES[d.result] || [d.result, 'mid', '']; return `<div class="card stage">${leadHead(d.lead, resPill(d.result === 'agent_no_answer' ? 'cancelled' : d.result))}<div class="why"><b>${esc(r[0])}</b><p>${esc(r[2])}</p>${d.result === 'agent_no_answer' ? '' : '<p class="muted">Saved automatically. You do not need to fill in a wrap-up.</p>'}</div><div class="acts">${d.result === 'invalid_number' ? '' : `<button class="btn good lg" onclick="deskAct('redial')">${ico('phone')}Call again</button>`}<button class="btn pri lg" onclick="deskAct('next')">${d.session ? 'Next patient' : 'Back to list'}</button></div></div>`; },
+  failed: d => { const r = RES[d.result] || [d.result, 'mid', '']; return `<div class="card stage">${leadHead(d.lead, resPill(NOCALL.includes(d.result) ? 'cancelled' : d.result))}<div class="why"><b>${esc(r[0])}</b><p>${esc(r[2])}</p>${NOCALL.includes(d.result) ? '' : '<p class="muted">Saved automatically. You do not need to fill in a wrap-up.</p>'}</div><div class="acts">${['invalid_number', 'crm_dnc'].includes(d.result) ? '' : `<button class="btn good lg" onclick="deskAct('redial')">${ico('phone')}Call again</button>`}<button class="btn pri lg" onclick="deskAct('next')">${d.session ? 'Next patient' : 'Back to list'}</button></div></div>`; },
   wrap: d => `<div class="card stage slim">${leadHead(d.lead, `<div class="wt"><small>Time to save</small><b data-wrap></b></div>`)}<div class="muted">${d.call.dir === 'in' ? 'Incoming' : 'Outgoing'} call · talked ${dur(d.call.talk)}${d.call.by ? ' · ' + esc(d.call.by) + ' ended the call' : ''}</div></div>`,
 };
 const callStage = d => `<div class="card stage ${d.phase === 'hold' ? 'held' : 'oncall'}">${leadHead(d.lead, `<div class="calltime"><small>${d.phase === 'hold' ? 'On hold' : 'Talking'}</small><b data-since="${d.phase === 'hold' ? d.since : d.call.connect}"></b></div>`)}${d.lead.id ? leadFacts(d.lead) : ''}<div class="acts"><button class="btn lg" onclick="deskAct('hold')">${ico(d.phase === 'hold' ? 'play' : 'pause')}${d.phase === 'hold' ? 'Resume' : 'Hold'}</button><select aria-label="Transfer the call" onchange="if(this.value)deskAct('transfer',this.value)"><option value="">Transfer to…</option>${(d.peers || []).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select><span class="sp"></span><button class="btn stop lg" onclick="deskAct('hangup')">${ico('end')}End call</button></div></div>`;
@@ -249,7 +252,7 @@ function bindWrap(callId) {
   f.grade.onchange = sync; sync();
   f.querySelectorAll('[data-d]').forEach(b => { b.onclick = () => { const t = new Date(now() + b.dataset.d * 86400000); f.day.value = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; }; });
   f.onsubmit = e => { e.preventDefault(); const lost = NO_FU.includes(+f.grade.value) || !!fuRule(+f.grade.value).appt, is6c = +f.grade.value === 21; let err = '';
-    if (f.newName && !f.newName.value.trim()) err = 'Enter the patient’s name.'; else if (!f.grade.value) err = 'Choose a grade.'; else if (f.note.value.trim().length < 5) err = 'Write a short note about the call.'; else if (!lost && (!f.day.value || new Date(f.day.value + 'T' + f.time.value) <= new Date())) err = 'Choose a follow-up time in the future.'; else if (!lost && fuTooFar(+f.grade.value, f.day.value, f.time.value)) err = fuTooFar(+f.grade.value, f.day.value, f.time.value); else if (+f.grade.value === 21 && (!f.tpd.value || !f.epd.value || !(+f.budget.value > 0))) err = 'For this grade, fill in when they want it, the expected date and the budget.';
+    if (f.newName && !f.newName.value.trim() && !(callId && DESK.lead && DESK.lead.name)) err = 'Enter the patient’s name.'; else if (!f.grade.value) err = 'Choose a grade.'; else if (f.note.value.trim().length < 5) err = 'Write a short note about the call.'; else if (!lost && (!f.day.value || new Date(f.day.value + 'T' + f.time.value) <= new Date())) err = 'Choose a follow-up time in the future.'; else if (!lost && fuTooFar(+f.grade.value, f.day.value, f.time.value)) err = fuTooFar(+f.grade.value, f.day.value, f.time.value); else if (+f.grade.value === 21 && (!f.tpd.value || !f.epd.value || !(+f.budget.value > 0))) err = 'For this grade, fill in when they want it, the expected date and the budget.';
     $('#wfErr').textContent = err; if (!err) deskAct('save', { grade: +f.grade.value, note: f.note.value.trim(), followup: lost ? null : f.day.value + ' ' + f.time.value, pc: f.pc.value, tpd: is6c ? f.tpd.value : '', epd: is6c ? f.epd.value : '', budget: is6c ? f.budget.value : '', cost: is6c ? f.cost.value : '', dnc: NO_FU.includes(+f.grade.value) && f.dnc.checked, newName: f.newName ? f.newName.value.trim() : '' }); };
 }
 

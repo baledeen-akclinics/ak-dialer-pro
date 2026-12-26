@@ -6,7 +6,7 @@
 process.removeAllListeners('warning');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { db, setSetting } = require('../../server/db');
-require('../../server/gsm');   // seeds the 2 × 32 GSM port list on a fresh install
+require('../../server/gsm');   // seeds the GSM port list (19 domestic + 2 international SIMs) on a fresh install
 const out = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(out, { recursive: true });
 const newPw = () => crypto.randomBytes(9).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);

@@ -3,6 +3,7 @@
 // (see install/asterisk/README.md). Until then keep the Simulator driver selected in Settings.
 'use strict';
 const { getSetting, db } = require('../db');
+const crmDial = require('../crm-dial');
 const { trace } = require('../trace');
 
 const causes = require('./causes');
@@ -125,7 +126,12 @@ class AsteriskDriver {
     catch (e) { this.lastError = e.message; setTimeout(() => this.agentLegFailed(o.callId), 10); }
   }
   agentLegFailed(callId) { const r = this.ch.get(callId); if (!r || !r.first) return; r.first = null; clearTimeout(r.agentTimer); this.e.onAgentLeg(callId, false); this.cleanup(callId); }
-  async originate({ callId, phone, callerId, timeout, amd, endpoint, intl }) {
+  async originate({ callId, phone, callerId, timeout, amd, endpoint, intl, crmLeadId, userId }) {
+    if (crmLeadId) {   // called by CRM id: the number is known only here, while the call is being placed
+      try { phone = await crmDial.numberFor(crmLeadId, userId); }
+      catch (e) { this.e.onNoNumber(callId, e.code); this.cleanup(callId); return; }
+      const live = this.e.calls.get(callId); if (!live || live.end) return;   // cancelled while the CRM was answering
+    }
     const c = this.cfg(); const digits = String(phone).replace(/\D/g, '');
     const num = intl ? (getSetting('intl_dial_prefix') ?? '00') + digits : digits.slice(-10);   // international: 00 + country code + number
     // GSM gateway port: each SIM is its own PJSIP endpoint registered by the gateway
@@ -136,7 +142,7 @@ class AsteriskDriver {
         (callerId ? `&callerId=${encodeURIComponent(callerId)}` : '') +
         (amd ? `&context=akdialer-out&extension=s&priority=1` : `&app=${c.app}&appArgs=${encodeURIComponent('out,' + callId + ',HUMAN')}`),
         { variables: { AKD_CALL: callId } });
-    } catch (e) { this.lastError = e.message; setTimeout(() => { this.e.onFailed(callId, 'network_failure', { detail: 'The gateway refused the call', by: 'system' }); this.cleanup(callId); }, 10); }
+    } catch (e) { this.lastError = e.message.replace(/\d{8,}/g, '…'); setTimeout(() => { this.e.onFailed(callId, 'network_failure', { detail: 'The gateway refused the call', by: 'system' }); this.cleanup(callId); }, 10); }
   }
   async bridge(callId, agent, opts = {}) {
     const c = this.cfg(); const r = this.rec(callId);

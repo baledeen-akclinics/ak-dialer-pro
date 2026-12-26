@@ -134,6 +134,10 @@ test('lead lookup: the caller\'s token, digits only, the answer as it came; "no 
   crm.lookup = 'ok';
 });
 
+test('Today Calling rows are kept on the server for the caller who got them, and only for them', async () => {
+  crm.dump1 = 'ok'; await crmApi.dump1(userId, {}); assert.deepEqual(crmApi.dumpRow(userId, DUMP1[0].id), DUMP1[0]); assert.equal(crmApi.dumpRow(userId + 1, DUMP1[0].id), null); assert.equal(crmApi.dumpRow(userId, 987654), null);
+});
+
 test('call history: only CRM leads this person was given (lookup or Today Calling); page and size clamped; failures plain', async () => {
   crmApi._seen.clear(); crm.lookup = 'ok'; crm.logs = 'ok';
   assert.ok(!crmApi.mayOpenCrmLead(userId, 101)); assert.ok(!crmApi.mayOpenCrmLead(userId, 55));

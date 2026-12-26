@@ -182,6 +182,12 @@ if (!getSetting('upg_calling')) {
 }
 
 // ---- Module 3: live status ----
+// ---- Leads: notes and the history of changes (server/leads.js) ----
+add('leads', 'notes TEXT'); add('leads', 'updated_at INTEGER');
+add('leads', 'phone_masked TEXT');   // what the CRM shows (98781*****) for a lead called by its CRM id (server/crm-dial.js)
+db.exec(`CREATE TABLE IF NOT EXISTS lead_history(id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL, ts INTEGER NOT NULL, user_id INTEGER, field TEXT NOT NULL, old_value TEXT, new_value TEXT);
+CREATE INDEX IF NOT EXISTS ix_lh_lead ON lead_history(lead_id, id);
+CREATE INDEX IF NOT EXISTS ix_leads_crm ON leads(crm_lead_id);`);
 add('agent_events', 'by_user_id INTEGER');   // who changed the state, when it was not the agent
 db.exec(`CREATE INDEX IF NOT EXISTS ix_ev_start ON agent_events(start);
 CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, key TEXT, user_id INTEGER, name TEXT, severity TEXT, kind TEXT, message TEXT, ts INTEGER, ack_by INTEGER, ack_at INTEGER);

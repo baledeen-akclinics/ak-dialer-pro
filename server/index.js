@@ -21,6 +21,8 @@ const users = require('./users');
 const recordings = require('./recordings');
 const calling = require('./calling-api');
 const callbacks = require('./callbacks');
+const leads = require('./leads');
+const crmDial = require('./crm-dial');
 const live = require('./live');
 const { HttpError } = require('./http-error');
 const { can, permsOf, isCaller, scopeOf, inScope, scopeSql, leadInScope } = require('./scope');
@@ -57,7 +59,9 @@ function body(req) { return new Promise((resolve, reject) => { let d = ''; req.o
 function cookies(req) { return Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))])); }
 const tokenOf = req => cookies(req).akd;
 const maskOn = u => u.role !== 'admin' && getSetting('mask_numbers') === '1';
-const mask = (p, u) => !p ? p : maskOn(u) ? 'xxxxxx' + String(p).slice(-4) : String(p);
+const hiddenPhone = db.prepare('SELECT phone_masked FROM leads WHERE crm_lead_id=? AND phone_masked IS NOT NULL LIMIT 1');
+const crmPhone = id => (hiddenPhone.get(id) || {}).phone_masked || 'CRM #' + id;   // called by CRM id: only what the CRM shows
+const mask = (p, u) => !p ? p : crmDial.idOf(p) ? crmPhone(crmDial.idOf(p)) : maskOn(u) ? 'xxxxxx' + String(p).slice(-4) : String(p);
 // the person's seat: a call in progress keeps the session alive; the seat goes off the floor with the last session
 auth.hooks.isBusy = id => { const a = engine.agents.get(+id); return !!(a && a.callId && !a.bot); };
 auth.hooks.onEnd = (id, why) => {
@@ -74,6 +78,9 @@ function mayOpenLead(u, lead) {
   const cb = callbacks.openRow(lead.phone); if (cb && cb.owner_user_id === u.id) return true;   // a missed call given to them
   return !!(c && c.lead && c.lead.id === lead.id) || !!db.prepare('SELECT 1 FROM calls WHERE lead_id=? AND user_id=? LIMIT 1').get(lead.id, u.id);
 }
+
+// calls in progress keep a copy of their lead: show what was just changed
+function showLead(l) { for (const c of engine.calls.values()) if (c.lead && c.lead.id === l.id) Object.assign(c.lead, { name: l.name, city: l.city, procedure: l.procedure, source: l.source, notes: l.notes, crm_lead_id: l.crm_lead_id, assigned_user_id: l.assigned_user_id, updated_at: l.updated_at }); return l; }
 
 // ---------------- live stream (Server-Sent Events) ----------------
 const clients = new Set();
@@ -198,7 +205,13 @@ async function api(req, res, url) {
     if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM');
     const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(+Q.leadId || 0); if (!lead) return fail(res, 404, 'Lead not found');
     if (!mayOpenLead(u, lead)) return fail(res, 403, 'Not your lead');
-    return ok(res, await crmApi.lookup(u.id, lead.phone));
+    if (crmDial.idOf(lead.phone)) {   // no number to look up: who it is, is already known
+      crmApi.grant(u.id, [lead.crm_lead_id]);
+      return ok(res, { found: true, data: { lead: { id: lead.crm_lead_id, name: lead.name, mobile: lead.phone_masked, lead_status_id: lead.grade, lead_status_name: null, procedure_category_name: lead.procedure, lead_source_name: lead.source } } });
+    }
+    const r = await crmApi.lookup(u.id, lead.phone);
+    if (r.found && !lead.is_intl) showLead(leads.linkCrm(leads.get(lead.id), r.data.lead, u.id));   // this patient's call logs can now go to the CRM
+    return ok(res, r);
   }
   // CRM: GET /leads/lookup/{lead}/call-logs — the CRM call history of a patient this person was given by the lookup or
   // Today Calling. After a restart that memory is empty: the dialer lead (leadId) is looked up again first
@@ -207,12 +220,12 @@ async function api(req, res, url) {
     const crmId = +Q.crmLeadId; if (!Number.isInteger(crmId) || crmId < 1) return fail(res, 400, 'Which CRM lead?');
     if (!crmApi.mayOpenCrmLead(u.id, crmId) && Q.leadId) {
       const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(+Q.leadId || 0);
-      if (lead && mayOpenLead(u, lead)) await crmApi.lookup(u.id, lead.phone);
+      if (lead && mayOpenLead(u, lead)) { if (crmDial.idOf(lead.phone)) crmApi.grant(u.id, [lead.crm_lead_id]); else await crmApi.lookup(u.id, lead.phone); }
     }
     if (!crmApi.mayOpenCrmLead(u.id, crmId)) return fail(res, 403, 'Look this patient up in the CRM first');
     return ok(res, await crmApi.callLogs(u.id, crmId, Q));
   }
-  if (p === '/api/me') return ok(res, { waKey: isCaller(u.role) ? wa.keyFor(u.id) : undefined, waCfg: wa.config(), perms: permsOf(u), scopeCount: scopeOf(u).size, crmLinked: auth.crmLinked(u), manager: u.reports_to ? db.prepare('SELECT id, name FROM users WHERE id=?').get(u.reports_to) : null, intl: can(u, 'call.intl') ? gsm.intlFree() : undefined, activity: activity.config(), waNumber: (db.prepare('SELECT wa_number FROM users WHERE id=?').get(u.id) || {}).wa_number || null, waTarget: msg.S('wa_click_target'), user: u, company: getSetting('company'), version: VERSION, teams: users.teamsOf(u), breaks: crmApi.breakList() || JSON.parse(getSetting('breaks')), qaForm: JSON.parse(getSetting('qa_form')), driver: engine.driver.status().driver, recordingNotice: getSetting('recording_notice'), campaigns: isCaller(u.role) ? engine.agentCampaigns(engine.agents.get(u.id)).map(c => ({ id: c.id, name: c.name, type: c.type, status: c.status })) : undefined });
+  if (p === '/api/me') return ok(res, { waKey: isCaller(u.role) ? wa.keyFor(u.id) : undefined, waCfg: wa.config(), perms: permsOf(u), scopeCount: scopeOf(u).size, crmLinked: auth.crmLinked(u), callById: engine.canDialById(), manager: u.reports_to ? db.prepare('SELECT id, name FROM users WHERE id=?').get(u.reports_to) : null, intl: can(u, 'call.intl') ? gsm.intlFree() : undefined, activity: activity.config(), waNumber: (db.prepare('SELECT wa_number FROM users WHERE id=?').get(u.id) || {}).wa_number || null, waTarget: msg.S('wa_click_target'), user: u, company: getSetting('company'), version: VERSION, teams: users.teamsOf(u), breaks: crmApi.breakList() || JSON.parse(getSetting('breaks')), qaForm: JSON.parse(getSetting('qa_form')), driver: engine.driver.status().driver, recordingNotice: getSetting('recording_notice'), campaigns: isCaller(u.role) ? engine.agentCampaigns(engine.agents.get(u.id)).map(c => ({ id: c.id, name: c.name, type: c.type, status: c.status })) : undefined });
   if (p === '/api/signout' && M === 'POST') { auth.logout(tokenOf(req)); return send(res, 200, { ok: true }, undefined, { 'Set-Cookie': sessionCookie(req, '', 0) }); }
   if (p === '/api/password' && M === 'POST') {
     if (u.auth_source !== 'local') return fail(res, 400, 'Change your password in the CRM');
@@ -245,6 +258,11 @@ async function api(req, res, url) {
       case 'crm-break-check': await require('./crm-breaks').recheck(engine, uid); return ok(res);
       case 'crm-break-close': await require('./crm-breaks').closeOpen(engine, uid); return ok(res);
       case 'campaign': engine.switchCampaign(uid, b.campaignId); return ok(res);
+      case 'dial-crm': {   // a row of the CRM's Today Calling list; the call keeps the CRM lead id
+        const row = crmApi.dumpRow(uid, +b.crmLeadId || 0); if (!row) return fail(res, 409, 'Refresh the Today Calling list, then call again');
+        const a = engine.agents.get(uid); if (!a || a.state !== S.IDLE) return fail(res, 409, 'You must be Ready (idle) to dial');
+        const c = engine.manualDial(uid, { leadId: leads.fromCrm(u, row, a.campaignId).id }); return ok(res, { callId: c && c.id });
+      }
       case 'dial': { const c = engine.manualDial(uid, b); return ok(res, { callId: c && c.id }); }
       case 'answer': engine.answerInbound(uid); return ok(res);
       case 'hold': engine.hold(uid); return ok(res);
@@ -285,12 +303,14 @@ async function api(req, res, url) {
         const f = Q.filter || 'due'; const now = Date.now(); let w = 'l.assigned_user_id=? OR l.callback_user_id=?'; const pa = [uid, uid];
         let extra = " AND l.status IN ('new','retry','callback')";
         let intlW = ' AND COALESCE(l.is_intl,0)=0'; if (f === 'intl') { allow('call.intl'); intlW = ' AND l.is_intl=1'; }
-        if (f === 'due') { extra += ' AND l.next_attempt_at<=?'; pa.push(now); } else if (f === 'callbacks') extra = " AND l.status='callback'"; else if (f === 'closed') extra = " AND l.status NOT IN ('new','retry','callback')"; else if (f === 'all') extra = '';
+        if (f === 'due') { extra += ' AND l.next_attempt_at<=?'; pa.push(now); } else if (f === 'fresh') extra = " AND l.status='new'"; else if (f === 'callbacks') extra = " AND l.status='callback'"; else if (f === 'closed') extra = " AND l.status NOT IN ('new','retry','callback')"; else if (f === 'all') extra = '';
         let sql = `SELECT l.*, c.name campaign FROM leads l LEFT JOIN campaigns c ON c.id=l.campaign_id WHERE (${w})${extra}${intlW}`;
+        if (Q.campaignId) { sql += ' AND COALESCE(c.id,0)=?'; pa.push(+Q.campaignId || 0); }
         if (Q.q) { sql += ' AND (l.name LIKE ? OR l.phone LIKE ? OR l.city LIKE ? OR l.crm_lead_id = ?)'; pa.push('%' + Q.q + '%', '%' + Q.q + '%', '%' + Q.q + '%', +Q.q || -1); }
         const rows = db.prepare(sql + ' ORDER BY (l.status=\'callback\') DESC, l.next_attempt_at, l.priority, l.id LIMIT 300').all(...pa);
+        const campaigns = leads.byCampaign(uid, now);
         const counts = db.prepare(`SELECT SUM(status IN ('new','retry','callback') AND next_attempt_at<=?) due, SUM(status='callback') callbacks, SUM(status IN ('new','retry','callback')) open, COUNT(*) total FROM leads WHERE assigned_user_id=? OR callback_user_id=?`).get(now, uid, uid);
-        return ok(res, { rows: rows.map(r => Object.assign(r, { phone: mask(r.phone, u) })), counts });
+        return ok(res, { rows: rows.map(r => Object.assign(r, { phone: mask(r.phone, u) })), counts, campaigns });
       }
       case 'history': { const rows = db.prepare('SELECT c.*, u.name agent FROM calls c LEFT JOIN users u ON u.id=c.user_id WHERE lead_id=? ORDER BY start DESC LIMIT 30').all(+Q.leadId); return ok(res, rows.map(r => Object.assign(r, { phone: mask(r.phone, u) }))); }
       case 'calls': { const rows = db.prepare("SELECT c.*, l.name lead_name, l.crm_lead_id, (SELECT o.last_error FROM crm_outbox o WHERE o.call_id=c.id AND o.state IN ('failed','blocked','pending')) crm_error FROM calls c LEFT JOIN leads l ON l.id=c.lead_id WHERE c.user_id=? AND c.start>=? ORDER BY c.start DESC LIMIT 60").all(uid, reports.range({}).from); return ok(res, rows.map(r => Object.assign(r, { phone: mask(r.phone, u) }))); }
@@ -398,6 +418,15 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/campaigns\/(\d+)\/import-crm$/)) && M === 'POST') {
     const b = await body(req); try { const r = await crm.importFollowups({ campaignId: +m[1], date: b.date, statuses: b.statuses }); audit(u.id, 'crm-import', r); return ok(res, r); } catch (e) { return fail(res, 400, e.message); }
   }
+  // ---- one lead: the form on the desk, in My Data and on the Leads page ----
+  if (p === '/api/leads/form' && M === 'GET') { allow('call.make'); return ok(res, leads.form(u, null)); }
+  if (p === '/api/leads' && M === 'POST') { allow('call.make'); const l = leads.create(u, await body(req)); return ok(res, { id: l.id }); }
+  if ((m = p.match(/^\/api\/leads\/(\d+)$/))) {
+    allow('leads.view'); const b = M === 'POST' ? await body(req) : null, l = leads.get(m[1]); if (!l) return fail(res, 404, 'Lead not found');
+    if (!mayOpenLead(u, l)) return fail(res, 403, 'Not your lead');
+    if (b) { showLead(leads.update(u, l, b, [...engine.calls.values()].some(c => c.lead && c.lead.id === l.id))); return ok(res); }
+    return ok(res, Object.assign({ lead: calling.named(Object.assign(l, { phone: mask(l.phone, u) })) }, leads.form(u, l)));
+  }
   // ---- leads browse (admin / supervisor) ----
   if (p === '/api/leads' && M === 'GET') {
     allow('leads.view'); const mine = `(${scopeSql(u, 'l.assigned_user_id')}${can(u, 'leads.assign') ? ' OR l.assigned_user_id IS NULL' : ''})`;
@@ -429,8 +458,8 @@ async function api(req, res, url) {
   // ---- DNC ----
   if (p === '/api/dnc') {
     allow('dnc.edit');
-    if (M === 'GET') return ok(res, db.prepare('SELECT d.*, u.name by_name FROM dnc d LEFT JOIN users u ON u.id=d.added_by ORDER BY added_at DESC LIMIT 1000').all().map(r => Object.assign(r, { phone: mask(r.phone, u) })));
-    const b = await body(req); const nums = String(b.phones || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '').slice(-10)).filter(x => x.length === 10);
+    if (M === 'GET') return ok(res, db.prepare('SELECT d.*, u.name by_name FROM dnc d LEFT JOIN users u ON u.id=d.added_by ORDER BY added_at DESC LIMIT 1000').all().map(r => Object.assign(r, { phone: crmDial.idOf(r.phone) ? 'CRM ' + r.phone : mask(r.phone, u) })));
+    const b = await body(req); const nums = String(b.phones || '').split(/[\s,;]+/).map(x => crmDial.idOf(x) ? x : x.replace(/\D/g, '').slice(-10)).filter(x => crmDial.idOf(x) || x.length === 10);   // #123: a patient by CRM lead id
     if (M === 'POST') { const ins = db.prepare('INSERT OR IGNORE INTO dnc(phone,reason,added_by,added_at) VALUES(?,?,?,?)'); nums.forEach(n => ins.run(n, b.reason || 'Requested', u.id, Date.now())); db.prepare(`UPDATE leads SET status='dnc' WHERE substr(phone,-10) IN (${nums.map(() => '?').join(',') || "''"})`).run(...nums); audit(u.id, 'dnc-add', nums.length); return ok(res, { added: nums.length }); }
     if (M === 'DELETE') { allow('dnc.remove'); nums.forEach(n => db.prepare('DELETE FROM dnc WHERE phone=?').run(n)); audit(u.id, 'dnc-remove', nums.length); return ok(res); }
   }

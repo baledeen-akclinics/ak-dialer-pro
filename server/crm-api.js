@@ -80,7 +80,7 @@ async function dump1(userId, query = {}) {
   if (!d || !Array.isArray(d.leads) || !d.leads.every(l => Number.isInteger(l.id))) {
     const e = new HttpError(502, 'The CRM sent the Today Calling list in a form the dialer does not know'); e.crm = body; throw e;
   }
-  grant(userId, d.leads.map(l => l.id));
+  grant(userId, d.leads.map(l => l.id)); for (const l of d.leads) rows.set(userId + ':' + l.id, { at: Date.now(), row: l });
   return body;
 }
 
@@ -105,6 +105,9 @@ async function lookup(userId, phone) {
 // only open those, not any id typed into the browser. Kept in memory for an hour; after a restart the lead is looked up again.
 const SEEN_TTL = 60 * 60000, seen = new Map();   // userId → Map(crmLeadId → at)
 function grant(userId, ids) { let m = seen.get(userId); if (!m) seen.set(userId, m = new Map()); const t = Date.now(); for (const id of ids) m.set(id, t); }
+// The rows of each caller's Today Calling list, so Call names a CRM lead and the number comes from here, not from the browser
+const rows = new Map();   // 'userId:crmLeadId' → { at, row }
+function dumpRow(userId, id) { const t = Date.now(); if (rows.size > 5000) for (const [k, v] of rows) if (t - v.at > SEEN_TTL) rows.delete(k); const r = rows.get(userId + ':' + id); return r && t - r.at < SEEN_TTL ? r.row : null; }
 function mayOpenCrmLead(userId, id) { const m = seen.get(userId), t = m && m.get(id); return !!t && Date.now() - t < SEEN_TTL; }
 
 // GET /leads/lookup/{lead}/call-logs?page=&per_page= → { data: { call_logs: [{ id, call_date, call_status, call_status_label,
@@ -190,4 +193,4 @@ async function setAgentStatus(userId, status, meta) {
 // POST /agent/heartbeat (no body): the CRM keeps last_seen_at
 async function heartbeat(userId) { return agentStatusBody(await auth.crmCall(userId, 'POST', '/agent/heartbeat', { timeout: 10000 }), 'the heartbeat'); }
 
-module.exports = { AGENT_STATUSES, agentStatus, setAgentStatus, heartbeat, currentBreak, endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+module.exports = { AGENT_STATUSES, agentStatus, setAgentStatus, heartbeat, currentBreak, endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, dumpRow, grant, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };

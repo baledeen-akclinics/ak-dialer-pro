@@ -7,6 +7,7 @@ const gsm = require('./gsm');
 const { isCaller, can } = require('./scope');
 const { trace } = require('./trace');
 const callbacks = require('./callbacks');
+const crmDial = require('./crm-dial');
 const live = require('./live');
 const causes = require('./telephony/causes');
 
@@ -122,7 +123,7 @@ class Engine extends EventEmitter {
   upNext(a, filter = 'all', n = 60) {
     const active = [...this.camp.values()].filter(x => x.c.status === 'active' && openNow(x.c)).map(x => x.c.id).join(',') || '0', t = now(), out = [];
     const own = `FROM leads l WHERE (l.assigned_user_id=${+a.id} OR l.callback_user_id=${+a.id}) AND (l.callback_user_id IS NULL OR l.callback_user_id=${+a.id}) AND l.campaign_id IN (${active})`;
-    const free = "AND l.status IN ('new','retry','callback') AND COALESCE(l.is_intl,0)=0 AND substr(l.phone,-10) NOT IN (SELECT phone FROM dnc)";
+    const free = "AND l.status IN ('new','retry','callback') AND COALESCE(l.is_intl,0)=0 AND substr(l.phone,-10) NOT IN (SELECT phone FROM dnc)" + (this.canDialById() ? '' : " AND l.phone NOT LIKE '#%'");
     if (filter === 'all' || filter === 'missed') out.push(...db.prepare(`SELECT l.*, b.id callback_id, b.last_missed_at missed_at, b.missed_count FROM callbacks b JOIN leads l ON l.id=b.lead_id WHERE b.owner_user_id=? AND b.status IN ('pending','attempted') AND COALESCE(b.last_attempt_at,0)<? ${free.replace("'callback')", "'callback','inbound','closed','max_attempts')")} ORDER BY b.last_missed_at LIMIT ?`).all(a.id, t - 20 * 60000, n));
     const cs = this.camp.get(a.campaignId), order = ORDER[cs && cs.c.lead_order] || ORDER.followup_due_first, tomorrow = localDateTime(t + 86400000).slice(0, 10);
     const notMissed = ` AND NOT EXISTS (SELECT 1 FROM callbacks b WHERE b.lead_id=l.id AND b.owner_user_id=${+a.id} AND b.status IN ('pending','attempted'))`;   // those are in the missed-calls list
@@ -178,7 +179,8 @@ class Engine extends EventEmitter {
     const a = this.agents.get(userId); if (a && a.preview) this.releasePreview(a, true);
     if (!a || ![S.IDLE, S.BREAK].includes(a.state)) throw new Error('Go Ready (or be on break) before starting a WhatsApp call');
     const lead = q.leadById.get(+leadId); if (!lead) throw new Error('Lead not found');
-    if (q.dncHas.get(String(lead.phone).slice(-10))) throw new Error('Number is on the Do-Not-Call list');
+    if (crmDial.idOf(lead.phone)) throw new Error('The CRM hides this number, so WhatsApp cannot be used');
+    if (crmDial.onDnc(lead)) throw new Error('Number is on the Do-Not-Call list');
     const c = this.newCall({ dir: 'out', campaignId: lead.campaign_id || a.campaignId, lead, phone: lead.phone, reservedFor: a.id, mode: 'whatsapp', virtual: true });
     db.prepare("UPDATE leads SET attempts=attempts+1 WHERE id=?").run(lead.id);
     a.callId = c.id; c.userId = a.id; c.state = 'ringing'; this.setState(a, S.RING, 'whatsapp', c.id);
@@ -284,20 +286,24 @@ class Engine extends EventEmitter {
     c.leg = agentFirst ? 'agent' : 'patient'; db.prepare('UPDATE calls SET originate_mode=? WHERE id=?').run(agentFirst ? 'agent_first' : 'customer_first', c.id);
     if (c.port) trace(c.id, 'port_selected', portNo(c.port), { port: c.port });
     trace(c.id, agentFirst ? 'agent_leg_ringing' : 'customer_dialing', agentFirst ? a.name : portNo(c.port), { userId: a && a.id });
-    const o = { intl: !!c.intl, callId: c.id, phone: c.phone, callerId: c.port ? '' : (cmp ? cmp.caller_id : ''), timeout: cmp ? cmp.ring_timeout : 30, amd: cmp ? !!cmp.amd : false, campaignId: c.campaignId, endpoint: c.port || null };
+    const o = { intl: !!c.intl, callId: c.id, phone: c.phone, callerId: c.port ? '' : (cmp ? cmp.caller_id : ''), timeout: cmp ? cmp.ring_timeout : 30, amd: cmp ? !!cmp.amd : false, campaignId: c.campaignId, endpoint: c.port || null, crmLeadId: crmDial.idOf(c.phone), userId: c.reservedFor };
     if (agentFirst) this.driver.originateAgentFirst(o, a); else this.driver.originate(o);
     if (cmp) this.camp.get(c.campaignId).dialedToday++;
   }
-  // may this patient be dialled at all? One call per patient at a time, and only with a real number.
+  // a CRM patient without a number: the simulator needs none, a real line gets it from the CRM (crm-dial.js)
+  canDialById() { return this.driver.name !== 'asterisk' || crmDial.ready(); }
+  // may this patient be dialled at all? One call per patient at a time, and only with a real number or a CRM id.
   assertFree(lead) {
-    if (!/^\+?\d{8,15}$/.test(String(lead.phone || '').replace(/[\s-]/g, ''))) throw new Error('The CRM hides this number, so it cannot be dialled');
+    if (crmDial.idOf(lead.phone)) { if (!this.canDialById()) throw new Error(crmDial.NOT_READY); }
+    else if (!/^\+?\d{8,15}$/.test(String(lead.phone || '').replace(/[\s-]/g, ''))) throw new Error('The CRM hides this number, so it cannot be dialled');
     const p = String(lead.phone).slice(-10);
-    if (lead.status === 'dialing' || [...this.calls.values()].some(c => !['acw', 'done'].includes(c.state) && ((c.lead && c.lead.id === lead.id) || String(c.phone).slice(-10) === p))) throw new Error('A call with this patient is already in progress');
+    if (lead.status === 'dialing' || [...this.calls.values()].some(c => !['acw', 'done'].includes(c.state) && ((c.lead && (c.lead.id === lead.id || (lead.crm_lead_id && c.lead.crm_lead_id === lead.crm_lead_id))) || String(c.phone).slice(-10) === p))) throw new Error('A call with this patient is already in progress');
     if (lead.status === 'preview') throw new Error('Another agent has this patient open right now');
   }
   dialLead(lead, campaignId, reservedFor, mode, ownerFor) {
     try { this.assertFree(lead); } catch (e) { if (['manual', 'preview'].includes(mode)) throw e; return null; }
-    if (q.dncHas.get(String(lead.phone).slice(-10))) { db.prepare("UPDATE leads SET status='dnc' WHERE id=?").run(lead.id); return null; }
+    if (crmDial.idOf(lead.phone) && !reservedFor) return null;   // by id only for the person who called, never dialled ahead
+    if (crmDial.onDnc(lead)) { db.prepare("UPDATE leads SET status='dnc' WHERE id=?").run(lead.id); return null; }
     // route: operator trunk, GSM gateway ports, or GSM first with the trunk as overflow
     const cmp = campaignId && this.camp.get(campaignId) ? this.camp.get(campaignId).c : null; const route = gsm.routeOf(cmp);
     let port = null;
@@ -322,7 +328,7 @@ class Engine extends EventEmitter {
       if (!lead) { const r = db.prepare("INSERT INTO leads(campaign_id,name,phone,source,grade,assigned_user_id,status,created_at) VALUES(?,?,?,?,?,?,?,?)").run(a.campaignId, 'New contact', p, 'Manual dial', 1, a.id, 'new', now()); lead = q.leadById.get(Number(r.lastInsertRowid)); }
     }
     if (!lead) throw new Error('Lead not found'); if (lead.is_intl) throw new Error('This is an international number. Use the international call box');
-    if (q.dncHas.get(String(lead.phone).slice(-10))) throw new Error('Number is on the Do-Not-Call list');
+    if (crmDial.onDnc(lead)) throw new Error('Number is on the Do-Not-Call list');
     return this.dialLead(lead, lead.campaign_id || a.campaignId, a.id, 'manual');
   }
   // ---- international call: Team Leaders only, only through SIMs marked "international" ----
@@ -331,7 +337,7 @@ class Engine extends EventEmitter {
     const u = db.prepare('SELECT role, extension FROM users WHERE id=?').get(userId);
     if (!can(u, 'call.intl') || !u.extension) throw new Error('International calling is only for Team Leaders');
     if (!a || a.state !== S.IDLE) throw new Error('Be Ready (idle) to dial');
-    let lead = leadId ? q.leadById.get(+leadId) : null; let num = lead ? String(lead.phone) : String(number || '');
+    let lead = leadId ? q.leadById.get(+leadId) : null; let num = lead ? String(lead.phone) : String(number || ''); if (crmDial.idOf(num)) throw new Error('International calls need the full number');
     num = num.replace(/[^\d+]/g, '').replace(/^\+/, '').replace(/^00/, '');
     if (!/^\d{8,15}$/.test(num)) throw new Error('Enter the full number with country code, e.g. +971 50 123 4567');
     if (num.startsWith('91') && num.length === 12) throw new Error('This is an Indian number — use the normal Dial box');
@@ -364,6 +370,13 @@ class Engine extends EventEmitter {
     if (c.callbackId) callbacks.unattempt(c.callbackId);
     this.finishUnconnected(c, 'cancelled', { detail: 'agent_no_answer', by: 'system', uncounted: true });
     if (a) { a.failed = Object.assign(a.failed || {}, { callId: id, leadId: c.lead && c.lead.id, result: 'agent_no_answer', at: now() }); this.endSession(a, 'softphone'); }
+  }
+  // called by CRM id, but there is no number to dial (why: crm_no_number or crm_dnc): the patient's phone never rang
+  onNoNumber(id, why) {
+    const c = this.calls.get(id); if (!c || c.end) return; const a = this.agents.get(c.reservedFor);
+    this.finishUnconnected(c, 'cancelled', { detail: why, by: 'system', uncounted: true });
+    if (why === 'crm_dnc' && c.lead) db.prepare("UPDATE leads SET status='dnc' WHERE id=?").run(c.lead.id);
+    if (a) { a.failed = { callId: id, leadId: c.lead && c.lead.id, result: why, at: now() }; this.endSession(a, 'crm'); }
   }
   onRinging(id) { const c = this.calls.get(id); if (c && c.state === 'dialing') { c.state = 'ringing'; c.leg = 'patient'; trace(id, 'customer_ringing'); this.emit('change'); } }
   onAnswered(id, info = {}) {
@@ -501,7 +514,7 @@ class Engine extends EventEmitter {
   finishUnconnected(c, result, info = {}) {
     c.end = now(); c.state = 'done'; c.result = result; if (c.port) gsm.release(c.port, result, this);
     db.prepare('UPDATE calls SET end=?, result=?, ring_sec=?, hangup_by=?, result_detail=?, hangup_cause=? WHERE id=?').run(c.end, result, c.leg === 'agent' ? 0 : Math.round((c.end - (c.patientAt || c.start)) / 1000), info.by || causes.hangupBy(result), info.detail || null, info.cause || null, c.id);
-    trace(c.id, 'hangup', info.detail === 'agent_no_answer' ? '' : info.detail || { cancelled: 'Agent cancelled the call', machine: 'Answering machine' }[result] || '');
+    trace(c.id, 'hangup', { agent_no_answer: '', crm_no_number: 'The CRM did not give the number', crm_dnc: 'Number is on the Do-Not-Call list' }[info.detail] ?? (info.detail || { cancelled: 'Agent cancelled the call', machine: 'Answering machine' }[result] || ''));
     if (c.lead && info.uncounted) db.prepare("UPDATE leads SET status='retry', attempts=MAX(0,attempts-1), next_attempt_at=? WHERE id=?").run(now(), c.lead.id);
     else if (c.lead) this.scheduleRetry(c.lead, c.campaignId, result);
     const a = c.reservedFor ? this.agents.get(c.reservedFor) : null;
@@ -714,7 +727,7 @@ class Engine extends EventEmitter {
     // rotation: the owner whose lead was tried longest ago comes first, so one agent's leads are not all dialled before the others'
     const turns = c.lead_order === 'rotation' ? db.prepare('SELECT l.assigned_user_id o, MAX(k.start) s FROM calls k JOIN leads l ON l.id=k.lead_id WHERE k.campaign_id=? AND k.start>? AND l.assigned_user_id IS NOT NULL GROUP BY o').all(c.id, t - 86400000).map(r => `WHEN ${+r.o} THEN ${+r.s}`).join(' ') : '';
     const order = c.lead_order === 'rotation' ? `${turns ? `CASE assigned_user_id ${turns} ELSE 0 END, ` : ''}priority, attempts, id` : ORDER[c.lead_order] || ORDER.followup_due_first;
-    const base = "SELECT * FROM leads WHERE campaign_id=? AND status IN ('new','retry','callback') AND COALESCE(is_intl,0)=0 AND next_attempt_at<=? AND substr(phone,-10) NOT IN (SELECT phone FROM dnc)";
+    const base = "SELECT * FROM leads WHERE campaign_id=? AND status IN ('new','retry','callback') AND COALESCE(is_intl,0)=0 AND next_attempt_at<=? AND phone NOT LIKE '#%' AND substr(phone,-10) NOT IN (SELECT phone FROM dnc)";
     if (preferOwners.length) {
       const ids = [...new Set(preferOwners)].join(',');
       out.push(...db.prepare(`${base} AND (callback_user_id IN (${ids}) OR assigned_user_id IN (${ids})) ORDER BY ${order} LIMIT ?`).all(c.id, t, n));

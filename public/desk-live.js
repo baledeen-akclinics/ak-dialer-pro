@@ -19,7 +19,7 @@
   }
   function sync() {
     if (!SNAP || !SNAP.me || !isCaller(ME)) return; const m = SNAP.me, c = SNAP.call, pv = SNAP.preview, p = phaseOf(), t = now(), skew = t - SNAP.t;   // the PC clock may differ from the server's
-    const lead = pv ? pv.lead : SNAP.lead, k = [p, c && c.id, c && c.leg, c && c.state, lead && lead.id, pv && pv.held, m.session && Object.values(m.session).join(), m.reason, m.failed && m.failed.callId, (SNAP.notes || []).length, m.pauseAfterCall, m.crmBreak && m.crmBreak.state + m.crmBreak.at, m.crmBreakEnd && m.crmBreakEnd.at, m.crmOpenBreak && m.crmOpenBreak.at, m.crmBoard && m.crmBoard.error, m.crmBeat && m.crmBeat.error].join('|');
+    const lead = pv ? pv.lead : SNAP.lead, k = [p, c && c.id, c && c.leg, c && c.state, lead && lead.id, lead && lead.updated_at, pv && pv.held, m.session && Object.values(m.session).join(), m.reason, m.failed && m.failed.callId, (SNAP.notes || []).length, m.pauseAfterCall, m.crmBreak && m.crmBreak.state + m.crmBreak.at, m.crmBreakEnd && m.crmBreakEnd.at, m.crmOpenBreak && m.crmOpenBreak.at, m.crmBoard && m.crmBoard.error, m.crmBeat && m.crmBeat.error].join('|');
     D.peers = SNAP.peers; if (pv) pvPresence();
     if (m.sessionEnd && m.sessionEnd.at !== endSeen) { if (endSeen !== null || t - skew - m.sessionEnd.at < 5000) { const x = { empty: 'Session finished: no more patients in this list', hours: 'Calling hours are over, so the session has ended', softphone: 'The session stopped because your softphone did not answer' }[m.sessionEnd.reason]; if (x) toast(x, 6000); } endSeen = m.sessionEnd.at; } else if (endSeen === null) endSeen = 0;
     if (k !== key) {
@@ -47,6 +47,7 @@
     hold() { soon(post('hold')); }, hangup() { soon(post('hangup')); }, transfer(id) { soon(post('transfer', { toUserId: +id }).then(() => toast('Transferred'))); },
     save(b) { $('#wfGo').disabled = true; post('dispose', wrapBody(b)).then(() => { D.draft = null; if (D.lead && D.lead.id) delete hist[D.lead.id]; toast('Wrap-up saved'); }, () => { const g = $('#wfGo'); if (g) g.disabled = false; }); },
     dialNumber(v) { v = String(v).replace(/\D/g, '').slice(-10); if (!/^\d{10}$/.test(v)) return toast('Enter a 10-digit number'); soon(post('dial', { phone: v })); },
+    callCrm(crmLeadId) { soon(post('dial-crm', { crmLeadId })); },
     noteRead() { soon(post('note-read')); }, waAnswered() { soon(post('wa-answered')); }, waNoAnswer() { soon(post('wa-noanswer')); },
   };
   const all = window.live; window.live = () => { all(); sync(); };

@@ -19,7 +19,7 @@ sudo bash install/install-ubuntu.sh --profile t40 --with-asterisk
 ```
 The T40 profile caps simultaneous phone lines at 80 (90 with 32 GB RAM), forces A-law (no transcoding), tunes the database for hard disks, caches reports, compresses recordings to MP3 nightly and stores recordings and backups on the third disk (`/srv/akd-storage`).
 
-### GSM gateways (2 × 32 ports = 64 SIMs)
+### GSM gateway (21 SIMs: 19 domestic + 2 international)
 GSM Gateways page: live status of every SIM port, per-SIM daily/hourly limits, automatic blocking of failing SIMs. Each campaign chooses its route: operator trunk, GSM, or GSM with trunk overflow. Predictive campaigns use GSM only after the admin records operator approval.
 
 Then open `http://<server-ip>:8080` from any PC on the network (use Chrome or Edge).
@@ -57,6 +57,10 @@ GitHub Actions runs lint and tests on every push and pull request.
 - **Incoming calls** ring the patient's own agent first, then the next free one. Unanswered callers land in Missed Calls until someone reaches them.
 - **CRM call log:** every wrap-up is queued. The queue starts in *dry run* (nothing is sent) after install and upgrade; an admin switches it to live in Settings after checking the entries on the CRM Sync page. An entry with an unclear answer is not sent again automatically, to avoid duplicates.
 - **Recordings in the cloud:** put the AWS keys in `.env`, set bucket and region in Settings, then switch the upload on. The local file is deleted only after the upload is verified.
+- **Leads:** **New lead** in My Data, and **Create lead** or **Edit details** on the Calling Desk during and after a call. Every change is kept with who made it. One phone number is one lead. These changes stay in the dialer: the CRM has no endpoint for them yet.
+- **My Data by campaign:** new, due, callback and closed leads for each campaign; click a number to open those leads.
+- **CRM link:** a lead that the CRM lookup finds, or that is called from the CRM's Today Calling list, keeps its CRM lead ID, so its call log goes to that CRM lead.
+- **Hidden numbers:** agents see `98781*****`. Call sends only the CRM lead ID; the server gets the number while placing the call and does not keep it. This works in the simulator. On real lines it stays off until the CRM offers an API for it (`server/crm-dial.js`).
 - **Live Board:** state, time in state and today's numbers for each agent. *Idle* after 5 minutes without activity, *Offline* when the browser closes, signed out 60 seconds later (both in Settings).
 - **On the Asterisk server:** add a sound file named `akd-callback-message`; callers who waited too long hear it before the call ends.
 

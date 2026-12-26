@@ -21,5 +21,25 @@ commission and test it on your own lines before switching the floor over.
 7. Test: one agent Ready on a test campaign containing only your own mobile numbers. Check ring,
    connect, hold, transfer, hang-up, recording playback, abandon message and AMD before go-live.
 
+## Gateway test: do this before any agent uses real calls
+
+The gateway has 21 SIM ports, `gsm1-p01` to `gsm1-p21`. Ports 20 and 21 are the international SIMs unless the GSM page says otherwise.
+
+1. On the GSM page, check the gateway's IP address and that it has 21 ports. Then run step 6 above.
+2. In the gateway's own page, give each port the SIP account from `gsm-port-accounts.csv`, one account per port. Use A-law (PCMA).
+3. `asterisk -rx "pjsip show contacts"` must list all 21 ports. The GSM page shows them online within a minute.
+4. Call a SIM from a mobile. The desk must show the caller's number **and** the right SIM. If Asterisk logs
+   *No matching endpoint found*, the gateway puts the caller's number in the SIP From user: set it to send the port's SIP account there.
+5. Make one call through each SIM and check that sound works both ways. Then test one international call.
+6. On one call each: hold, transfer, recording playback, listen, whisper (the patient must not hear it) and barge.
+7. Unplug the gateway's network cable: within about two minutes the dialer must show the "OFFLINE" alert.
+8. Asterisk and the gateway see the number of every call, also when the agent sees only `98781*****`. Check what they keep:
+   `asterisk -rx "cdr show status"`, the files in `/var/log/asterisk/`, and the call log in the gateway's own page. Decide with the
+   owner who may open these, how long they are kept, and whether to switch them off. The dialer does not need them.
+9. Once the CRM offers calling by lead ID: call a test lead that holds your own mobile number. Your phone must ring, and the
+   desk, Calls page and call trace must show only the hidden number.
+
+Write down the gateway model, firmware version and any port that failed.
+
 Recordings land in `/var/spool/asterisk/recording/<call-id>.wav`, where the dialer's QA screens play them.
 Give the `akdialer` user read access: `usermod -aG asterisk akdialer`.
