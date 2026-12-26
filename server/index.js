@@ -95,7 +95,7 @@ function seatFor(u, snap) {
     const failed = !call && a && a.failed ? a.failed : null, seat = l => l ? calling.named(Object.assign(l, { phone: mask(l.phone, u) })) : null, F = a && a.campaignId && engine.camp.get(a.campaignId);
     let lead = null; if (failed && failed.leadId) lead = seat(db.prepare('SELECT * FROM leads WHERE id=?').get(failed.leadId)); if (call && call.lead) { lead = db.prepare('SELECT * FROM leads WHERE id=?').get(call.lead.id); lead = seat(lead); }
     const camp = a && a.campaignId ? engine.camp.get(a.campaignId) : null;
-    return { me: a ? { state: a.state, since: a.since, reason: a.reason, campaignId: a.campaignId, pauseAfterCall: a.pauseAfterCall, crmBreak: a.crmBreak || null, bot: a.bot, lastCallEnd: a.lastCallEnd, session: a.session, sessionEnd: a.sessionEnd || null, failed: failed ? { callId: failed.callId, result: failed.result, at: failed.at } : null } : null,
+    return { me: a ? { state: a.state, since: a.since, reason: a.reason, campaignId: a.campaignId, pauseAfterCall: a.pauseAfterCall, crmBreak: a.crmBreak || null, crmBreakEnd: a.crmBreakEnd || null, bot: a.bot, lastCallEnd: a.lastCallEnd, session: a.session, sessionEnd: a.sessionEnd || null, failed: failed ? { callId: failed.callId, result: failed.result, at: failed.at } : null } : null,
       call: call ? { id: call.id, dir: call.dir, state: call.state, phone: mask(call.phone, u), start: call.start, connect: call.connect, end: call.end, mode: call.mode, sim: call.port ? +String(call.port).slice(-2) : null, leg: call.leg, by: call.hangupBy || null, holdSec: call.holdSec || 0, ringAt: call.agentRingAt || null, ringFor: ((call.campaignId && engine.camp.get(call.campaignId) ? +engine.camp.get(call.campaignId).c.ring_next_sec : 0) || 20) * 1000, queueWait: call.queuedAt && call.agentRingAt ? Math.round((call.agentRingAt - call.queuedAt) / 1000) : null } : null,
       lead, script: camp ? camp.c.script : '', campaignName: camp ? camp.c.name : '', preview_sec: F ? +F.c.preview_sec || 0 : 0, wrapup: camp ? camp.c.wrapup_sec : 90,
       notes: db.prepare('SELECT * FROM notes WHERE to_user=? AND read=0 ORDER BY ts DESC LIMIT 5').all(u.id),
@@ -239,6 +239,7 @@ async function api(req, res, url) {
       case 'ready': engine.ready(uid); return ok(res);
       case 'pause': engine.pause(uid, b.reason); return ok(res);
       case 'crm-break-retry': await require('./crm-breaks').retry(engine, uid); return ok(res);
+      case 'crm-break-end-retry': await require('./crm-breaks').retryEnd(engine, uid); return ok(res);
       case 'campaign': engine.switchCampaign(uid, b.campaignId); return ok(res);
       case 'dial': { const c = engine.manualDial(uid, b); return ok(res, { callId: c && c.id }); }
       case 'answer': engine.answerInbound(uid); return ok(res);

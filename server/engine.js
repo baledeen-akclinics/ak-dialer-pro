@@ -219,7 +219,9 @@ class Engine extends EventEmitter {
     a.state = st; if (reason !== 'idle') a.lastActivity = t; a.since = t; a.reason = reason || null;
     if (st !== S.BREAK) a.crmBreak = null;
     this.emit('change');
-    if (st === S.BREAK && (was !== S.BREAK || wasReason !== a.reason)) this.emit('breakStart', a);   // the CRM is told (crm-breaks.js)
+    const newBreak = st === S.BREAK && (was !== S.BREAK || wasReason !== a.reason);
+    if (was === S.BREAK && (st !== S.BREAK || newBreak)) this.emit('breakEnd', a);   // the CRM is told (crm-breaks.js), end before the next start
+    if (newBreak) this.emit('breakStart', a);
   }
   // a manager changed an agent's state: the time line keeps who
   forced(byUser, fn) { this.by = byUser; try { return fn(); } finally { this.by = null; } }

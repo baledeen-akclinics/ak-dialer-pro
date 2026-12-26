@@ -154,4 +154,12 @@ async function startBreak(userId, value) {
   return body;
 }
 
-module.exports = { startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
+// POST /user-breaks/end (no body) → { data: { break: { id, …, end_time, is_active: false } } }; 422 when no break is open
+async function endBreak(userId) {
+  const body = await auth.crmCall(userId, 'POST', '/user-breaks/end', { timeout: 10000 });
+  const b = body && body.data && body.data.break;
+  if (!b || !Number.isInteger(b.id)) { const e = new HttpError(502, 'The CRM sent the break in a form the dialer does not know'); e.crm = body; throw e; }
+  return body;
+}
+
+module.exports = { endBreak, startBreak, breakReasons, breakList, breakValue, breakLabel, statusRule, callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };

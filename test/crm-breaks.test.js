@@ -11,14 +11,21 @@ const crmApi = require('../server/crm-api');
 const crmBreaks = require('../server/crm-breaks');
 
 const BREAKS = [{ value: 'meeting_with_tl', label: 'Meeting With TL', max_duration_minutes: null }, { value: 'tea_break', label: 'Tea Break', max_duration_minutes: 15 }];
-const crm = { start: 'ok', sent: [] };
+const crm = { start: 'ok', end: 'ok', sent: [], order: [] };
 const server = http.createServer(async (req, res) => {
   let d = ''; for await (const c of req) d += c;
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
   if (req.url === '/auth/login') return out(200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { id: 801, name: 'Break Agent', email: 'break@example.com', is_active: true, roles: ['Telecaller'] } });
   if (req.url === '/user-breaks/reasons') return out(200, { break_reasons: BREAKS }, 'Break reasons retrieved successfully.');
+  if (req.url === '/user-breaks/end') {
+    crm.order.push('end');
+    if (crm.end === 'none') return out(422, { errors: {} }, 'You do not have an active break.');
+    if (crm.end === 'odd') return out(200, {});
+    if (crm.end !== 'ok') return out(+crm.end);
+    return out(200, { break: { id: 12, break_reason: 'tea_break', end_time: new Date().toISOString(), is_active: false } }, 'Break ended successfully.');
+  }
   if (req.url === '/user-breaks/start') {
-    crm.sent.push({ body: JSON.parse(d || '{}'), auth: req.headers.authorization });
+    crm.order.push('start:' + JSON.parse(d || '{}').break_reason); crm.sent.push({ body: JSON.parse(d || '{}'), auth: req.headers.authorization });
     if (crm.start === 'active') return out(422, { errors: {} }, 'You already have an active break.');
     if (crm.start === 'badcode') return out(422, { errors: { break_reason: ['The selected break reason is invalid.'] } }, 'The selected break reason is invalid.');
     if (crm.start === 'odd') return out(200, { item: 1 });
@@ -41,7 +48,7 @@ test.after(() => { server.close(); server.closeAllConnections(); });
 
 const settled = async () => { for (let i = 0; i < 100; i++) { if (agent.crmBreak && agent.crmBreak.state !== 'sending') return agent.crmBreak; await new Promise(r => setTimeout(r, 10)); } return agent.crmBreak; };
 async function takeBreak(reason, start = 'ok', mode = 'live') {
-  engine.ready(agent.id); crm.start = start; crm.sent.length = 0; dbm.setSetting('crm_mode', mode);
+  crm.end = 'ok'; engine.ready(agent.id); await agent.crmQueue; crm.start = start; crm.sent.length = 0; crm.order.length = 0; dbm.setSetting('crm_mode', mode);
   engine.pause(agent.id, reason); assert.equal(agent.state, 'BREAK'); return settled();
 }
 
@@ -64,11 +71,34 @@ test('a CRM failure is shown and can be tried again; an unexpected answer is a f
 test('a reason that is not on the CRM\'s list is not sent; dry run and off send nothing; ending the break clears it', async () => {
   const x = await takeBreak('Smoke'); assert.equal(x.state, 'failed'); assert.ok(x.final); assert.equal(crm.sent.length, 0);
   assert.equal((await takeBreak('Tea Break', 'ok', 'dry_run')).state, 'dry_run'); assert.equal(crm.sent.length, 0);
-  engine.ready(agent.id); assert.equal(agent.crmBreak, null);
+  engine.ready(agent.id); await agent.crmQueue; assert.equal(agent.crmBreak, null);
   dbm.setSetting('crm_mode', 'off'); engine.pause(agent.id, 'Tea Break'); await new Promise(r => setTimeout(r, 50)); assert.equal(agent.crmBreak, null); assert.equal(crm.sent.length, 0);
-  engine.ready(agent.id);
+  engine.ready(agent.id); await agent.crmQueue;
 });
 test('a local (not CRM) agent\'s break is not sent', async () => {
   dbm.setSetting('crm_mode', 'live'); crm.sent.length = 0; const a = addAgent(engine); signIn(engine, a, addCampaign(engine, { agents: [a] }));
   engine.pause(a.id, 'Tea Break'); await new Promise(r => setTimeout(r, 50)); assert.ok(!a.crmBreak); assert.equal(crm.sent.length, 0);
+});
+
+test('end: going ready ends the CRM break; a new break right after one ends is started only after the end', async () => {
+  dbm.setSetting('crm_mode', 'live');
+  await takeBreak('Tea Break'); crm.order.length = 0;
+  engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, ['end']); assert.equal(agent.crmBreakEnd, null);
+  await takeBreak('Tea Break'); crm.order.length = 0;
+  engine.ready(agent.id); engine.pause(agent.id, 'Meeting With TL'); await agent.crmQueue;   // back and straight into another break assert.deepEqual(crm.order, ['end', 'start:meeting_with_tl']); assert.equal(agent.crmBreak.state, 'on');
+  engine.ready(agent.id); await agent.crmQueue;
+});
+test('end: a failure shows on the desk and can be tried again; "no break open" is not an error; signing out ends it too', async () => {
+  await takeBreak('Tea Break'); crm.end = '500'; crm.order.length = 0;
+  engine.ready(agent.id); await agent.crmQueue; assert.equal(agent.crmBreakEnd.state, 'failed'); assert.match(agent.crmBreakEnd.msg, /CRM had a problem/);
+  crm.end = 'ok'; await crmBreaks.retryEnd(engine, agent.id); assert.equal(agent.crmBreakEnd, null); assert.deepEqual(crm.order, ['end', 'end']);
+  assert.throws(() => crmBreaks.retryEnd(engine, agent.id), /Nothing to send again/);
+  await takeBreak('Tea Break'); crm.end = 'none'; engine.ready(agent.id); await agent.crmQueue; assert.equal(agent.crmBreakEnd, null);
+  await takeBreak('Tea Break'); crm.order.length = 0; engine.logout(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, ['end']);
+  signIn(engine, agent, camp);
+});
+test('end: nothing is sent for a break the CRM never had (dry run, or over before its start went out)', async () => {
+  await takeBreak('Tea Break', 'ok', 'dry_run'); dbm.setSetting('crm_mode', 'live'); crm.order.length = 0;
+  engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, []);
+  engine.pause(agent.id, 'Tea Break'); engine.ready(agent.id); await agent.crmQueue; assert.deepEqual(crm.order, [], 'a break of no length is not sent');
 });
