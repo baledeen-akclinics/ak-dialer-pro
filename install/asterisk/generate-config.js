@@ -158,10 +158,12 @@ exten => _X.,1,NoOp(Inbound to \${EXTEN} from \${CALLERID(num)})
  same => n,Hangup()
 
 ; Calls arriving on a GSM gateway SIM: the port name tells the dialer which SIM was called.
+; Dinstar "From Mode" Tel/User puts the SIM's account in the number and the caller in the name, so take the name then.
 [from-gsm]
-exten => _X.,1,Stasis(akdialer,in,\${CALLERID(num)},\${CHANNEL(endpoint)})
- same => n,Hangup()
-exten => s,1,Stasis(akdialer,in,\${CALLERID(num)},\${CHANNEL(endpoint)})
+exten => _X.,1,Goto(s,1)
+exten => s,1,Set(AKD_FROM=\${CALLERID(num)})
+ same => n,ExecIf($["\${AKD_FROM}" = "\${CHANNEL(endpoint)}"]?Set(AKD_FROM=\${FILTER(0-9,\${CALLERID(name)})}))
+ same => n,Stasis(akdialer,in,\${AKD_FROM},\${CHANNEL(endpoint)})
  same => n,Hangup()
 
 ; Softphones: agents do not dial directly — all calls go through the dialer for tracking.

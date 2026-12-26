@@ -17,7 +17,8 @@ Agent → Manager (Team Leader) → Supervisor → Admin, plus QA as a side role
 - Outgoing: the agent's softphone rings first, then the patient. The least-used free SIM is chosen.
 - Incoming: the patient's own agent, then the campaign's priority list, then whoever has waited longest. Unanswered callers go to Missed Calls.
 - International SIMs carry only international calls. Only managers can place them from the desk.
-- **Calling by CRM lead ID (owner's decision, 2026-12-26):** the CRM will not give people full numbers. The dialer shows the hidden number (`98781*****`) and Call sends only the CRM lead ID. `server/crm-dial.js` gets the number on the server while the call is placed, checks the do-not-call list, hands it to the gateway and forgets it. The CRM API for this does not exist yet: connect it with `crmDial.connect()`. Until then real calls by ID are refused; the simulator allows them.
+- **Numbers from the CRM (owner, later on 2026-12-26):** assume the CRM APIs send the real number with each lead, so no extra API is needed to call. The server keeps it and browsers get it hidden (setting `mask_numbers`). Not yet seen from the CRM: its Telecaller accounts got `98781*****` before.
+- **Fallback, not in use:** calling by CRM lead ID, for a lead whose number is still hidden. The dialer shows the hidden number and Call sends only the CRM lead ID. `server/crm-dial.js` gets the number on the server while the call is placed, checks the do-not-call list, hands it to the gateway and forgets it. The CRM API for this does not exist yet: connect it with `crmDial.connect()`. Until then real calls by ID are refused; the simulator allows them.
 
 ## Agent states
 Shown on the Live Board: Available, Idle, Ringing, On call, On hold, Wrap-up, Break, Offline, Logged out. The team table groups them:
@@ -57,7 +58,7 @@ Node.js 22.5+, no framework, built-in SQLite, plain JavaScript in the browser, n
 Built and tested against the simulator and a mock CRM only. **No record of a real call through the gateway yet.**
 
 Waiting on others:
-1. **CRM team:** an API that takes a CRM lead ID and gives the dialer server the number for that one call. Later: create lead, update lead.
+1. **CRM team:** full numbers in the Today Calling API for Telecaller accounts (assumed, to be checked). Later: create lead, update lead.
 2. **Gateway (the owner will send these):** exact Dinstar model, and a server with Asterisk that can reach it. Then the tests in `install/asterisk/README.md`.
 3. **Pilot:** 3 to 5 agents for a week with CRM logging in dry run, compared with the CRM, before going live.
 

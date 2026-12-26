@@ -26,7 +26,9 @@ commission and test it on your own lines before switching the floor over.
 The gateway has 21 SIM ports, `gsm1-p01` to `gsm1-p21`. Ports 20 and 21 are the international SIMs unless the GSM page says otherwise.
 
 1. On the GSM page, check the gateway's IP address and that it has 21 ports. Then run step 6 above.
-2. In the gateway's own page, give each port the SIP account from `gsm-port-accounts.csv`, one account per port. Use A-law (PCMA).
+2. In the gateway's own page, give each port the SIP account from `gsm-port-accounts.csv`, one account per port. Use A-law (PCMA). For a Dinstar UC2000 also set (names from its manual):
+   *Use Same Local SIP Port* = No, with a different port for each SIM; *To VoIP Hotline* = 1000; *Do Not Answer GSM Incoming Call
+   for Hotline* = Yes; *From Mode when Caller ID Is Available* = Tel/User; *Answer Mode* = Answered.
 3. `asterisk -rx "pjsip show contacts"` must list all 21 ports. The GSM page shows them online within a minute.
 4. Call a SIM from a mobile. The desk must show the caller's number **and** the right SIM. If Asterisk logs
    *No matching endpoint found*, the gateway puts the caller's number in the SIP From user: set it to send the port's SIP account there.

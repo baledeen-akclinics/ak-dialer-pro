@@ -17,9 +17,11 @@ const log = (leadId, userId, field, from, to) => addHistory.run(leadId, Date.now
 
 // a 10-digit Indian number from what a person types (+91, 0091 and a leading 0 are dropped), or an error
 function phoneOf(raw) {
+  if (/^\s*(\+|00)(?!91)/.test(String(raw || ''))) throw new HttpError(400, 'This is an international number');
   const d = String(raw || '').replace(/[\s()+.-]/g, ''), m = /^(?:0091|91|0)?(\d{10})$/.exec(d);
   if (!m) throw new HttpError(400, 'Enter a 10-digit phone number'); return m[1];
 }
+const isPhone = raw => { try { return !!phoneOf(raw); } catch (e) { return false; } };
 // only the fields that were sent, checked
 function read(b) {
   const v = {};
@@ -138,4 +140,4 @@ function byCampaign(userId, t = Date.now()) {
     SUM(l.status='callback') callbacks, SUM(l.status IN ${OPEN}) open, SUM(l.status NOT IN ${OPEN}) closed, COUNT(*) total
     FROM leads l LEFT JOIN campaigns c ON c.id=l.campaign_id WHERE (l.assigned_user_id=? OR l.callback_user_id=?) AND COALESCE(l.is_intl,0)=0 GROUP BY COALESCE(c.id,0) ORDER BY name`).all(t, userId, userId);
 }
-module.exports = { create, update, form, linkCrm, fromCrm, byCampaign, phoneOf, get };
+module.exports = { create, update, form, linkCrm, fromCrm, byCampaign, phoneOf, isPhone, get };

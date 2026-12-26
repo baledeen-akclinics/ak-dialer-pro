@@ -79,6 +79,7 @@ function mayOpenLead(u, lead) {
   return !!(c && c.lead && c.lead.id === lead.id) || !!db.prepare('SELECT 1 FROM calls WHERE lead_id=? AND user_id=? LIMIT 1').get(lead.id, u.id);
 }
 
+const crmMobile = (p, u) => /[*xX]/.test(p || '') ? p : mask(p, u);   // a number the CRM already hides stays as it came
 // calls in progress keep a copy of their lead: show what was just changed
 function showLead(l) { for (const c of engine.calls.values()) if (c.lead && c.lead.id === l.id) Object.assign(c.lead, { name: l.name, city: l.city, procedure: l.procedure, source: l.source, notes: l.notes, crm_lead_id: l.crm_lead_id, assigned_user_id: l.assigned_user_id, updated_at: l.updated_at }); return l; }
 
@@ -197,7 +198,9 @@ async function api(req, res, url) {
   if (p === '/api/crm/dump-1' && M === 'GET') {
     if (!isCaller(u.role)) return fail(res, 403, 'Only callers have a Today Calling list');
     if (u.auth_source !== 'crm') return fail(res, 409, 'This account does not sign in through the CRM');
-    return ok(res, await crmApi.dump1(u.id, Q));
+    // Call sends the lead id and the server knows the number, so the browser gets it hidden like every other number
+    const r = await crmApi.dump1(u.id, Q);
+    return ok(res, Object.assign({}, r, { data: Object.assign({}, r.data, { leads: r.data.leads.map(l => Object.assign({}, l, { mobile: crmMobile(l.mobile, u), can_call: /[*xX]/.test(l.mobile || '') ? engine.canDialById() : leads.isPhone(l.mobile) })) }) }));
   }
   // CRM: GET /leads/lookup?phone= — who this patient is in the CRM, for the lead on the desk or a missed call. The browser
   // names a dialer lead it may open; the server sends that lead's number, so no other number can be searched from here
@@ -211,7 +214,7 @@ async function api(req, res, url) {
     }
     const r = await crmApi.lookup(u.id, lead.phone);
     if (r.found && !lead.is_intl) showLead(leads.linkCrm(leads.get(lead.id), r.data.lead, u.id));   // this patient's call logs can now go to the CRM
-    return ok(res, r);
+    return ok(res, r.found ? Object.assign({}, r, { data: Object.assign({}, r.data, { lead: Object.assign({}, r.data.lead, { mobile: crmMobile(r.data.lead.mobile, u) }) }) }) : r);
   }
   // CRM: GET /leads/lookup/{lead}/call-logs — the CRM call history of a patient this person was given by the lookup or
   // Today Calling. After a restart that memory is empty: the dialer lead (leadId) is looked up again first

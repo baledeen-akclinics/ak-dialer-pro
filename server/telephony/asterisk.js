@@ -47,7 +47,7 @@ class AsteriskDriver {
           await this.api('POST', `/channels/${chan.id}/answer`);
           await this.api('POST', `/channels/${chan.id}/play?media=sound:akd-recording-notice`).catch(() => {});
           this.api('POST', `/channels/${chan.id}/moh`).catch(() => {});
-          const id = this.e.onInbound({ callId: chan.id, phone: args[1] || (chan.caller || {}).number, did: args[2] || '' });
+          const id = this.e.onInbound({ callId: chan.id, phone: args[1] || (/^gsm\d+-p\d+$/.test(args[2] || '') ? 'anonymous' : (chan.caller || {}).number), did: args[2] || '' });
           const r = this.rec(id); r.cust = chan.id; this.byChan.set(chan.id, id);
         } else if (kind === 'agent') {      // agent's softphone answered
           const id = args[1], call = this.e.calls.get(id); if (!call || call.end) { this.api('DELETE', `/channels/${chan.id}`).catch(() => {}); break; }   // cancelled while it rang

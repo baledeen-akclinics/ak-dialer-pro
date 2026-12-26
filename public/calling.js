@@ -120,19 +120,18 @@ async function loadDump1() {
   DK1.at = Date.now(); DK1.loading = false; deskRender();
 }
 window.loadDump1 = loadDump1;
-const dialable = m => /^\d{10}$/.test(String(m || '').replace(/\D/g, '')) && !/[*xX]/.test(String(m));
 function dump1Card() {
   if (DK1.off) return '';
   const tabs = { todo: ['Not called today', l => !l.called_today], done: ['Called today', l => l.called_today] }, rows = DK1.rows.filter(tabs[DK1.tab][1]);
-  const byId = CFG.callById, masked = !byId && DK1.rows.some(l => l.mobile && !dialable(l.mobile));   // a hidden number is called by its CRM id
+  const masked = DK1.rows.some(l => l.mobile && !l.can_call);   // the server knows which numbers can be called
   const head = `<h3>Today Calling <span class="sub">from the CRM (Dump 1)${DK1.meta ? ' · ' + DK1.meta.total + ' leads' + (DK1.meta.total > DK1.rows.length ? ', first ' + DK1.rows.length + ' shown' : '') : ''}${DK1.at ? ' · updated ' + clk(DK1.at) : ''}</span><span class="r"><button class="btn sm" ${DK1.loading ? 'disabled' : ''} onclick="loadDump1()">${DK1.loading ? 'Loading…' : 'Refresh'}</button></span></h3>`;
   if (DK1.err) return `<div class="card gap">${head}<div class="empty"><b>Could not load the CRM list</b><p>${esc(DK1.err)}</p></div></div>`;
   if (!DK1.at) return `<div class="card gap">${head}<div class="empty">Loading…</div></div>`;
   return `<div class="card gap">${head}
    <div class="sctabs flat">${Object.entries(tabs).map(([k, [n, fn]]) => `<button class="${DK1.tab === k ? 'on' : ''}" onclick="DK1.tab='${k}';deskRender()">${n} <em>${DK1.rows.filter(fn).length}</em></button>`).join('')}</div>
-   ${masked ? '<p class="muted">Patients with a hidden number cannot be called yet: the CRM has to switch on calling by lead ID.</p>' : ''}
-   ${rows.length ? `<div class="ql">${rows.map(l => { const g = l.lead_status && l.lead_status.id, ok = dialable(l.mobile) || (byId && l.mobile);
-     return `<div>${gradeTag(g)}<div><b>${esc(l.name)}</b> <span class="muted num">${esc(l.mobile || 'no number')}</span><small>${l.followup_date ? 'Follow-up ' + esc(fuText(l.followup_date.slice(0, 16).replace('T', ' '))) : 'No follow-up set'}${l.lead_source ? ' · ' + esc(l.lead_source) : ''}${l.today_call_status ? ' · today: ' + esc(l.today_call_status.replace('_', ' ')) : ''} · CRM #${l.id}</small></div><span class="muted pr">${esc((l.procedure_category && l.procedure_category.name) || '')}</span><button class="btn sm good" ${ok ? `onclick="deskAct('callCrm',${l.id})"` : `disabled title="${l.mobile ? 'The CRM cannot place calls by lead ID yet' : 'No number in the CRM'}"`}>${ico('phone')}Call</button></div>`; }).join('')}</div>` : '<div class="empty">Nothing in this list right now.</div>'}</div>`;
+   ${masked ? '<p class="muted">Some patients cannot be called from this list: the CRM hides their number, or it is not a 10-digit Indian mobile.</p>' : ''}
+   ${rows.length ? `<div class="ql">${rows.map(l => { const g = l.lead_status && l.lead_status.id, ok = l.can_call;
+     return `<div>${gradeTag(g)}<div><b>${esc(l.name)}</b> <span class="muted num">${esc(l.mobile || 'no number')}</span><small>${l.followup_date ? 'Follow-up ' + esc(fuText(l.followup_date.slice(0, 16).replace('T', ' '))) : 'No follow-up set'}${l.lead_source ? ' · ' + esc(l.lead_source) : ''}${l.today_call_status ? ' · today: ' + esc(l.today_call_status.replace('_', ' ')) : ''} · CRM #${l.id}</small></div><span class="muted pr">${esc((l.procedure_category && l.procedure_category.name) || '')}</span><button class="btn sm good" ${ok ? `onclick="deskAct('callCrm',${l.id})"` : `disabled title="${l.mobile ? 'The CRM hides this number, or it is not a 10-digit Indian mobile' : 'No number in the CRM'}"`}>${ico('phone')}Call</button></div>`; }).join('')}</div>` : '<div class="empty">Nothing in this list right now.</div>'}</div>`;
 }
 // ---- CRM lead lookup (GET /leads/lookup?phone= through /api/crm/lookup?leadId=) ----
 // Who the patient on the desk (or a missed call) is in the CRM: the server looks up the number of a dialer lead this

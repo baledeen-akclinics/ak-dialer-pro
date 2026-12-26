@@ -43,5 +43,6 @@ test('a Today Calling row keeps its CRM id on the call', () => {
   const r = { id: 700, name: 'Lata Iyer', mobile: '9123450020', procedure_category: { id: 1, name: 'Hair Transplant' }, lead_source: 'Website', lead_status: { id: 3 } };
   const l = leads.fromCrm(user(a), r, camp.id); assert.deepEqual([l.crm_lead_id, l.name, l.procedure, l.source, l.grade], [700, 'Lata Iyer', 'Hair Transplant', 'Website', 3]); assert.equal(leads.fromCrm(user(a), r, camp.id).id, l.id, 'not added twice');
   const known = addLead(camp, a, { phone: '9123450021' }); assert.equal(leads.fromCrm(user(a), { id: 701, name: 'Z', mobile: '+919123450021' }, camp.id).id, known.id); assert.equal(row(known.id).crm_lead_id, 701);
+  assert.ok(leads.isPhone('+91 91234 50020') && leads.isPhone('09123450020')); for (const p of ['+4412345678', '98781*****', '', null]) assert.ok(!leads.isPhone(p), String(p));
   assert.equal(engine.manualDial(a.id, { leadId: l.id }).lead.crm_lead_id, 700);
 });

@@ -60,7 +60,7 @@ GitHub Actions runs lint and tests on every push and pull request.
 - **Leads:** **New lead** in My Data, and **Create lead** or **Edit details** on the Calling Desk during and after a call. Every change is kept with who made it. One phone number is one lead. These changes stay in the dialer: the CRM has no endpoint for them yet.
 - **My Data by campaign:** new, due, callback and closed leads for each campaign; click a number to open those leads.
 - **CRM link:** a lead that the CRM lookup finds, or that is called from the CRM's Today Calling list, keeps its CRM lead ID, so its call log goes to that CRM lead.
-- **Hidden numbers:** agents see `98781*****`. Call sends only the CRM lead ID; the server gets the number while placing the call and does not keep it. This works in the simulator. On real lines it stays off until the CRM offers an API for it (`server/crm-dial.js`).
+- **Phone numbers from the CRM:** the CRM sends the number with each lead. The server keeps it for calling; agents see only the last 4 digits (setting *mask numbers*). A lead whose number the CRM hides cannot be called on real lines (`server/crm-dial.js`).
 - **Live Board:** state, time in state and today's numbers for each agent. *Idle* after 5 minutes without activity, *Offline* when the browser closes, signed out 60 seconds later (both in Settings).
 - **On the Asterisk server:** add a sound file named `akd-callback-message`; callers who waited too long hear it before the call ends.
 
