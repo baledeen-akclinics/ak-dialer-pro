@@ -18,6 +18,7 @@ const COUNTRIES = [{ name: 'United Arab Emirates (UAE)', country_code: '+971', m
 const PROCS = [{ id: 4, name: 'Hair Transplant' }, { id: 1, name: 'Anti-aging Treatment' }];
 const DUMP1 = [{ id: 55, name: 'Patient', mobile: '98781*****', followup_date: '2026-12-25T10:00:00+05:30', lead_status: { id: 3, name: 'Grade 2: (Contact in Future)' }, called_today: false }];
 const LOOKUP = { id: 101, name: 'John Doe', mobile: '98765*****', lead_status_id: 3, lead_status_name: 'Grade 2: (Contact in Future)', lead_owner_name: 'Desk Agent', is_opportunity_dump: false };
+const LOGS = [{ id: 24, call_date: '2026-12-22T09:01:56+05:30', call_status: 'not_connected', call_status_label: 'Not Connected', call_duration: '00:00:09', lead_status: { id: 3, name: 'Grade 2' }, called_by: { id: 701, name: 'Desk Agent' }, description: 'test' }];
 const server = http.createServer(async (req, res) => {
   for await (const c of req) void c; crm.calls.push(req.url); crm.auth[req.url] = req.headers.authorization || null;   // read the body, not needed here
   const out = (code, data, message = '') => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: code === 200, code, message, data })); };
@@ -33,6 +34,12 @@ const server = http.createServer(async (req, res) => {
     if (crm.dump1 === 'odd') return out(200, { rows: [] });
     if (crm.dump1 && crm.dump1 !== 'ok') return out(+crm.dump1);
     return out(200, { leads: DUMP1, meta: { total: 1, filtered: 1, page: 1, per_page: 100, last_page: 1 } }, 'Dump 1 leads retrieved successfully.');
+  }
+  if (/^\/leads\/lookup\/\d+\/call-logs/.test(req.url)) {
+    if (crm.logs === 'odd') return out(200, { logs: {} });
+    if (req.url.startsWith('/leads/lookup/999/')) return out(404, null, 'No query results for model [App\\Models\\Lead\\Lead] 999');
+    if (crm.logs && crm.logs !== 'ok') return out(+crm.logs);
+    return out(200, { call_logs: LOGS, meta: { total: 1, filtered: 1, page: 1, per_page: 5, last_page: 1 } }, 'Call logs retrieved successfully.');
   }
   if (req.url.startsWith('/leads/lookup?')) {
     if (crm.lookup === 'odd') return out(200, { leads: [] });
@@ -119,4 +126,21 @@ test('lead lookup: the caller\'s token, digits only, the answer as it came; "no 
     crm.lookup = mode; await assert.rejects(crmApi.lookup(userId, '9876543210'), e => e.code === code && !!e.crm && e.message.length > 3, mode);
   }
   crm.lookup = 'ok';
+});
+
+test('call history: only CRM leads this person was given (lookup or Today Calling); page and size clamped; failures plain', async () => {
+  crmApi._seen.clear(); crm.lookup = 'ok'; crm.logs = 'ok';
+  assert.ok(!crmApi.mayOpenCrmLead(userId, 101)); assert.ok(!crmApi.mayOpenCrmLead(userId, 55));
+  await crmApi.lookup(userId, '9876543210'); assert.ok(crmApi.mayOpenCrmLead(userId, 101));   // the lookup's lead
+  await crmApi.dump1(userId, {}); assert.ok(crmApi.mayOpenCrmLead(userId, 55));               // a Today Calling lead
+  assert.ok(!crmApi.mayOpenCrmLead(userId + 1, 101));                                          // not someone else's grant
+  crm.calls.length = 0; const r = await crmApi.callLogs(userId, 101, { page: '0', per_page: '500' });
+  assert.equal(r.message, 'Call logs retrieved successfully.'); assert.deepEqual(r.data.call_logs, LOGS);
+  assert.deepEqual(crm.calls, ['/leads/lookup/101/call-logs?page=1&per_page=100']); assert.equal(crm.auth[crm.calls[0]], 'Bearer acc');
+  await assert.rejects(crmApi.callLogs(userId, 'x'), e => e.code === 400);
+  await assert.rejects(crmApi.callLogs(userId, 999), e => e.code === 404 && !!e.crm && e.message === 'This lead is no longer in the CRM');
+  for (const [mode, code] of [['403', 403], ['500', 502], ['odd', 502]]) {
+    crm.logs = mode; await assert.rejects(crmApi.callLogs(userId, 101), e => e.code === code && !!e.crm, mode);
+  }
+  crm.logs = 'ok';
 });

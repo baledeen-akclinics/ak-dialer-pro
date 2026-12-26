@@ -135,8 +135,30 @@ async function loadLookup(id, redraw, force) {
   let v; try { const r = await api('/api/crm/lookup?leadId=' + id, { crm: true }); v = { found: !!r.found, lead: r.data && r.data.lead, msg: r.message }; }
   catch (e) { if (/does not sign in through the CRM/.test(e.message)) LKOFF = true; v = { err: e.message }; }
   LK.set(id, Object.assign(v, { at: Date.now() })); redraw();
+  if (v.found && redraw === deskRender) loadHistory(id, redraw, 1);   // the desk shows the history; Missed calls only the line
 }
 window.loadLookup = loadLookup;
+// ---- CRM call history (GET /leads/lookup/{lead}/call-logs through /api/crm/call-logs) ----
+// Loaded with the lookup, newest first, 5 at a time; "Show more" asks for the next page and adds it below.
+async function loadHistory(id, redraw, page) {
+  const c = LK.get(id); if (!c || !c.found) return; const h = c.logs = page > 1 && c.logs ? c.logs : { rows: [], meta: null };
+  h.loading = true; h.err = ''; if (page > 1) redraw();
+  try { const r = await api(`/api/crm/call-logs?crmLeadId=${c.lead.id}&leadId=${id}&page=${page}&per_page=5`, { crm: true }); h.rows = h.rows.concat(r.data.call_logs); h.meta = r.data.meta || null; }
+  catch (e) { h.err = e.message; }
+  h.loading = false; if (LK.get(id) === c) redraw();
+}
+window.loadHistory = loadHistory;
+const hms = v => { const m = /^(\d+):(\d\d):(\d\d)$/.exec(String(v || '')); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : null; };
+function crmHistory(id, c, redraw) {
+  const h = c.logs; if (!h) return '';
+  const more = h.meta && h.meta.page < h.meta.last_page;
+  const rows = h.rows.map(x => { const s = hms(x.call_duration), good = x.call_status === 'connected';
+    return `<div><span class="rp ${good ? 'good' : 'bad'}">${esc(x.call_status_label || x.call_status || '–')}</span><div><b>${esc(crmDate(x.call_date) || '–')}</b>${s != null ? ' <span class="muted">· ' + dur(s) + '</span>' : ''}${x.called_by && x.called_by.name ? ' <span class="muted">· ' + esc(x.called_by.name) + '</span>' : ''}<small>${[x.lead_status && x.lead_status.name, x.procedure_category && x.procedure_category.name, x.cost_given_label, x.followup_date && 'follow-up ' + crmDate(x.followup_date)].filter(Boolean).map(esc).join(' · ')}${x.description ? '<br>' + esc(x.description) : ''}</small></div></div>`; }).join('');
+  return `<h4 class="gapt">Call history <span class="sub">${h.meta ? plural(h.meta.total, 'call') + ' in the CRM' : ''}</span></h4>
+    ${h.err ? `<div class="empty"><b>Could not load the call history</b><p>${esc(h.err)}</p><button class="btn sm" onclick="loadHistory(${id},${redraw},${(h.meta ? h.meta.page : 0) + 1})">Try again</button></div>` : ''}
+    ${rows ? `<div class="ql">${rows}</div>` : !h.loading && !h.err ? '<div class="empty">No calls in the CRM yet.</div>' : ''}
+    ${h.loading ? '<div class="muted">Loading the call history…</div>' : more ? `<button class="btn sm" onclick="loadHistory(${id},${redraw},${h.meta.page + 1})">Show more</button>` : ''}`;
+}
 const crmDate = v => v ? fuText(String(v).slice(0, 16).replace('T', ' ')) : '';
 function crmLeadCard(id) {
   if (LKOFF || ME.auth_source !== 'crm') return ''; const c = LK.get(id);
@@ -149,7 +171,7 @@ function crmLeadCard(id) {
   return `<div class="card gap">${head(`<span class="sub">CRM #${l.id}${l.lead_owner_name ? ' · owner ' + esc(l.lead_owner_name) : ''}</span>`)}<dl class="facts">
     <div><dt>Name</dt><dd>${esc(l.name)}</dd></div><div><dt>Status</dt><dd>${l.lead_status_id ? gradeTag(l.lead_status_id) + ' ' : ''}${esc(l.lead_status_name || '–')}</dd></div>
     ${f('Stage', l.lead_stage_name)}${f('Interested in', l.procedure_category_name)}${f('Came from', l.lead_source_name)}${f('City', [l.city, l.state_name, l.country_name].filter(Boolean).join(', '))}
-    ${f('Follow-up due', crmDate(l.followup_date))}${f('In the CRM since', crmDate(l.created_at))}${f('Note', flags, 1)}${f('Description', l.description, 1)}</dl></div>`;
+    ${f('Follow-up due', crmDate(l.followup_date))}${f('In the CRM since', crmDate(l.created_at))}${f('Note', flags, 1)}${f('Description', l.description, 1)}</dl>${crmHistory(id, c, 'deskRender')}</div>`;
 }
 // the same lookup, one row at a time, in Missed calls (only when asked: a table of rows must not call the CRM for each)
 function crmMiss(id) {

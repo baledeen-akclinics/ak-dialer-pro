@@ -77,6 +77,7 @@ async function dump1(userId, query = {}) {
   if (!d || !Array.isArray(d.leads) || !d.leads.every(l => Number.isInteger(l.id))) {
     const e = new HttpError(502, 'The CRM sent the Today Calling list in a form the dialer does not know'); e.crm = body; throw e;
   }
+  grant(userId, d.leads.map(l => l.id));
   return body;
 }
 
@@ -93,7 +94,30 @@ async function lookup(userId, phone) {
   if (!l || !Number.isInteger(l.id) || typeof l.name !== 'string') {
     const e = new HttpError(502, 'The CRM sent the lead lookup in a form the dialer does not know'); e.crm = body; throw e;
   }
+  grant(userId, [l.id]);
   return Object.assign({}, body, { found: true });
 }
 
-module.exports = { lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache };
+// CRM lead ids each person has been given (by the lookup or their Today Calling list), so the call history route can
+// only open those, not any id typed into the browser. Kept in memory for an hour; after a restart the lead is looked up again.
+const SEEN_TTL = 60 * 60000, seen = new Map();   // userId → Map(crmLeadId → at)
+function grant(userId, ids) { let m = seen.get(userId); if (!m) seen.set(userId, m = new Map()); const t = Date.now(); for (const id of ids) m.set(id, t); }
+function mayOpenCrmLead(userId, id) { const m = seen.get(userId), t = m && m.get(id); return !!t && Date.now() - t < SEEN_TTL; }
+
+// GET /leads/lookup/{lead}/call-logs?page=&per_page= → { data: { call_logs: [{ id, call_date, call_status, call_status_label,
+//   call_duration "00:00:09", lead_status {id,name}, procedure_category {id,name}, called_by {id,name}, followup_date,
+//   description, cost_given_label }], meta: { total, page, per_page, last_page } } }. Not kept: each call adds a row.
+async function callLogs(userId, crmLeadId, query = {}) {
+  const id = Number(crmLeadId); if (!Number.isInteger(id) || id < 1) throw new HttpError(400, 'Which CRM lead?');
+  const page = Math.max(1, Math.min(1000, parseInt(query.page, 10) || 1)), per = Math.max(1, Math.min(100, parseInt(query.per_page, 10) || 20));
+  let body;
+  try { body = await auth.crmCall(userId, 'GET', `/leads/lookup/${id}/call-logs?page=${page}&per_page=${per}`, { timeout: 10000 }); }
+  catch (e) { if (e.code === 404) e.message = 'This lead is no longer in the CRM'; throw e; }   // the CRM's own 404 text is a Laravel model name
+  const d = body && body.data;
+  if (!d || !Array.isArray(d.call_logs) || !d.call_logs.every(c => c && Number.isInteger(c.id))) {
+    const e = new HttpError(502, 'The CRM sent the call history in a form the dialer does not know'); e.crm = body; throw e;
+  }
+  return body;
+}
+
+module.exports = { callLogs, mayOpenCrmLead, lookup, dump1, leadStatuses, lostIds, knownStatus, procedureCategories, countries, intlProblem, _cache: cache, _seen: seen };
