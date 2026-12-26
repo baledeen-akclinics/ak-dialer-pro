@@ -17,10 +17,10 @@ The only thing it needs is **Node.js 22**. There is no separate database server 
 bash install/t40/check-server.sh
 sudo bash install/install-ubuntu.sh --profile t40 --with-asterisk
 ```
-The T40 profile caps simultaneous phone lines at 80 (90 with 32 GB RAM), forces A-law (no transcoding), tunes the database for hard disks, caches reports, compresses recordings to MP3 nightly and stores recordings and backups on the third disk (`/srv/akd-storage`). See `docs/AK_Dialer_Pro_Dell_T40_Deployment_Guide.pdf`.
+The T40 profile caps simultaneous phone lines at 80 (90 with 32 GB RAM), forces A-law (no transcoding), tunes the database for hard disks, caches reports, compresses recordings to MP3 nightly and stores recordings and backups on the third disk (`/srv/akd-storage`).
 
 ### GSM gateways (2 × 32 ports = 64 SIMs)
-GSM Gateways page: live status of every SIM port, per-SIM daily/hourly limits, automatic blocking of failing SIMs. Each campaign chooses its route: operator trunk, GSM, or GSM with trunk overflow. Predictive campaigns use GSM only after the admin records operator approval. Setup: `docs/AK_Dialer_Pro_GSM_Gateway_Integration_Guide.pdf`.
+GSM Gateways page: live status of every SIM port, per-SIM daily/hourly limits, automatic blocking of failing SIMs. Each campaign chooses its route: operator trunk, GSM, or GSM with trunk overflow. Predictive campaigns use GSM only after the admin records operator approval.
 
 Then open `http://<server-ip>:8080` from any PC on the network (use Chrome or Edge).
 
@@ -99,7 +99,6 @@ Admin and supervisors: one card per agent with live state, time bar, calls by ro
 - Supervisor page **SMS & WhatsApp**, wallboard tile, Reports → SMS & WhatsApp, CSV export.
 - Setup: Settings → SMS & WhatsApp. Webhooks: `/api/hooks/wati?token=…` and `/api/hooks/sms?token=…`. Ships in Simulate mode.
 - **Agents' own WhatsApp (1.6):** each agent's company WhatsApp Business number (Users → Agent's WhatsApp number) opens in WhatsApp Desktop from the dialer for chats and WhatsApp calls. WhatsApp calls are timed as calls (Customer answered / No answer / End), go through the CRM form and are written to New-CRM; no dialer caps on own-WhatsApp. Not recorded (WhatsApp is encrypted).
-- See docs/AK_Dialer_Pro_SMS_WhatsApp_Guide.pdf.
 
 ## Simulator vs live calls
 Out of the box the dialer runs in **Simulator** mode. Simulated agents and customers keep every screen alive for training and demos, and no real call is placed.
@@ -109,11 +108,10 @@ For live calls, follow `install/asterisk/README.md`. You need a SIP trunk from y
 1. Change every default password. Rename the users and set each agent's extension and New-CRM user ID.
 2. **Settings → Simulation:** turn simulated agents **Off**.
 3. **Settings → Telephony:** switch to Asterisk once the engineer's tests pass.
-4. **Settings → New-CRM:** run in Dry run for a week and compare the logs with the CRM, then switch to Live. The MySQL user only needs INSERT/UPDATE on `lead_call_logs`, `leads` and `lead_status_logs`.
+4. **Settings → New-CRM:** run in Dry run for a week and compare the logs with the CRM, then switch to Live. Call logs, breaks and the live agents board go through the CRM REST API with each agent's own sign-in; the MySQL connection is only read (follow-up import, conversion report).
 5. Set each campaign's caller ID: 140-series for promotional calls, 1600-series for service and transactional calls. Also set its calling hours and its abandon cap.
-6. Train each role using the PDF manuals in `docs/`.
 
 
 ## Repair tool
 
-`sudo -u akdialer AKD_DATA=/var/lib/akdialer node /opt/akdialer/install/akd-repair.js help` — status, database check, backup / restore, password reset, emergency switch to simulator, SIM unblock and more. Windows: `cd C:\AKDialer` then `node install\akd-repair.js help`. Every command is explained in the Troubleshooting Guide.
+`sudo -u akdialer AKD_DATA=/var/lib/akdialer node /opt/akdialer/install/akd-repair.js help` — status, database check, backup / restore, password reset, emergency switch to simulator, SIM unblock and more. Windows: `cd C:\AKDialer` then `node install\akd-repair.js help`. Run `help` to see every command.
